@@ -8,6 +8,7 @@ object Mode {
     const val NONE = 0
     const val INTERVAL = 1
     const val DAYNIGHT = 2
+    const val FOURDAY = 3
 }
 
 /** Everything Medicinely remembers, stored on the phone. */

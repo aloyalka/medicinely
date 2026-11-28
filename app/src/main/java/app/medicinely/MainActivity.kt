@@ -168,17 +168,19 @@ class MainActivity : Activity() {
         col.add(label("How often", 18f, C.MUTED), 24)
         val opts = listOf(
             Triple("Every 15 min", Mode.INTERVAL, 15),
+            Triple("Every 30 min", Mode.INTERVAL, 30),
             Triple("Every hour", Mode.INTERVAL, 60),
             Triple("Every 3 hours", Mode.INTERVAL, 180),
-            Triple("Day and night", Mode.DAYNIGHT, 0)
+            Triple("Day and night", Mode.DAYNIGHT, 0),
+            Triple("4 times a day", Mode.FOURDAY, 0)
         )
-        for (r in 0..1) {
+        for (r in 0..2) {
             val line = row()
             for (k in 0..1) {
                 val (name, mode, iv) = opts[r * 2 + k]
-                val active = p.mode == mode && (mode == Mode.DAYNIGHT || p.intervalMin == iv)
+                val active = p.mode == mode && (mode != Mode.INTERVAL || p.intervalMin == iv)
                 val btn = if (active) {
-                    bigButton(name, C.TEAL, C.WHITE, bold = true) { if (mode == Mode.DAYNIGHT) askDayNight() }
+                    bigButton(name, C.TEAL, C.WHITE, bold = true) { if (mode != Mode.INTERVAL) askFixed(mode) }
                 } else {
                     bigButton(name, C.WHITE, C.INK, C.BORDER) { choose(mode, iv, name) }
                 }
@@ -216,7 +218,7 @@ class MainActivity : Activity() {
     }
 
     private fun choose(mode: Int, iv: Int, name: String) {
-        if (mode == Mode.DAYNIGHT) { askDayNight(); return }
+        if (mode != Mode.INTERVAL) { askFixed(mode); return }
         val now = System.currentTimeMillis()
         val starting = p.mode == Mode.NONE
         val anchor = if (starting) now else p.anchorMs
@@ -243,25 +245,33 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun askDayNight() {
-        pickTime("Daytime dose", p.dayMin) { day ->
+    private fun askFixed(mode: Int) {
+        val four = mode == Mode.FOURDAY
+        pickTime(if (four) "Morning dose" else "Daytime dose", p.dayMin) { day ->
             pickTime("Night dose", p.nightMin) { night ->
-                if (day == night) {
-                    toast("The two times need to be different")
-                } else {
-                    val ev = Engine.dayNightDose(p, System.currentTimeMillis(), day, night)
-                    val starting = p.mode == Mode.NONE
-                    confirm(
-                        if (starting) "Start day and night?" else "Use these times?",
-                        "Next chime", Engine.fmtDay(ev.time),
-                        "Every day at ${Engine.fmtMin(day)} and ${Engine.fmtMin(night)}",
-                        if (starting) "Start" else "Save times",
-                        "Cancel"
-                    ) {
-                        p.dayMin = day
-                        p.nightMin = night
-                        Engine.start(this, Mode.DAYNIGHT, 0)
-                        render()
+                val times = Engine.fixedTimes(mode, day, night)
+                when {
+                    day == night -> toast("The two times need to be different")
+                    four && times.size < 4 ->
+                        toast("Morning and night times need to be different from 2:00 pm and 6:00 pm")
+                    else -> {
+                        val ev = Engine.fixedDose(p, System.currentTimeMillis(), times)
+                        val starting = p.mode == Mode.NONE
+                        val switching = !starting && p.mode != mode
+                        val list = times.map { Engine.fmtMin(it) }
+                        val desc = "Every day at " + list.dropLast(1).joinToString(", ") + " and " + list.last()
+                        val name = if (four) "4 times a day" else "day and night"
+                        confirm(
+                            when { starting -> "Start $name?"; switching -> "Switch to $name?"; else -> "Use these times?" },
+                            "Next chime", Engine.fmtDay(ev.time), desc,
+                            when { starting -> "Start"; switching -> "Switch"; else -> "Save times" },
+                            "Cancel"
+                        ) {
+                            p.dayMin = day
+                            p.nightMin = night
+                            Engine.start(this, mode, 0)
+                            render()
+                        }
                     }
                 }
             }
@@ -461,8 +471,10 @@ class MainActivity : Activity() {
 
         val c2 = card(C.WHITE, C.BORDER, 16)
         settingRow(c2, "Reminders run", if (p.courseDays > 0) "${p.courseDays} days" else "Until stopped") { askCourse() }
-        if (p.mode == Mode.DAYNIGHT) {
-            settingRow(c2, "Day and night times", "${Engine.fmtMin(p.dayMin)}, ${Engine.fmtMin(p.nightMin)}") { askDayNight() }
+        if (Engine.isFixed(p.mode)) {
+            val mode = p.mode
+            settingRow(c2, if (mode == Mode.FOURDAY) "Dose times" else "Day and night times",
+                Engine.fixedTimes(mode, p.dayMin, p.nightMin).joinToString(", ") { Engine.fmtMin(it) }) { askFixed(mode) }
         }
         col.add(c2, 12)
 

@@ -79,6 +79,7 @@ object Engine {
 
     fun span(interval: Int): String = when (interval) {
         15 -> "15 minutes"
+        30 -> "30 minutes"
         60 -> "1 hour"
         180 -> "3 hours"
         else -> "$interval minutes"
@@ -108,11 +109,25 @@ object Engine {
         return Event(earliest + interval * MIN, TYPE_DOSE, false)
     }
 
+    const val AFTERNOON_MIN = 14 * 60
+    const val EVENING_MIN = 18 * 60
+
+    /** The fixed daily times for a fixed-time mode, earliest first. */
+    fun fixedTimes(mode: Int, dayMin: Int, nightMin: Int): IntArray =
+        if (mode == Mode.FOURDAY) intArrayOf(dayMin, AFTERNOON_MIN, EVENING_MIN, nightMin).distinct().sorted().toIntArray()
+        else intArrayOf(dayMin, nightMin)
+
+    fun isFixed(mode: Int): Boolean = mode == Mode.DAYNIGHT || mode == Mode.FOURDAY
+
     /** Next of the two fixed daily times. */
-    fun dayNightDose(p: Prefs, now: Long, dayMin: Int, nightMin: Int): Event {
+    fun dayNightDose(p: Prefs, now: Long, dayMin: Int, nightMin: Int): Event =
+        fixedDose(p, now, intArrayOf(dayMin, nightMin))
+
+    /** Next of a set of fixed daily times. */
+    fun fixedDose(p: Prefs, now: Long, times: IntArray): Event {
         val today = dayStart(now)
         var best = Long.MAX_VALUE
-        for (d in 0..1) for (m in intArrayOf(dayMin, nightMin)) {
+        for (d in 0..1) for (m in times) {
             val t = at(today, m, d)
             if (t > now + 1_000L && t > p.lastFireMs + 1_000L && t < best) best = t
         }
@@ -124,7 +139,7 @@ object Engine {
         if (p.mode == Mode.NONE) return null
         if (p.delayUntilMs > 0) return Event(maxOf(p.delayUntilMs, now + 1_000L), TYPE_DOSE, p.currentIsSleep)
         val d = if (p.mode == Mode.INTERVAL) intervalDose(p, now, p.intervalMin, p.anchorMs)
-                else dayNightDose(p, now, p.dayMin, p.nightMin)
+                else fixedDose(p, now, fixedTimes(p.mode, p.dayMin, p.nightMin))
         return if (p.endMs == 0L || d.time <= p.endMs) d else null
     }
 
