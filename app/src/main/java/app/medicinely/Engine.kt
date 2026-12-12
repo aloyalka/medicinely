@@ -43,12 +43,68 @@ object Engine {
         return c.timeInMillis
     }
 
-    /** Awake window (wake, sleep) for the day [offset] days from [day]. Handles sleep after midnight. */
-    fun window(p: Prefs, day: Long, offset: Int): LongArray {
+    /** Awake window (wake, sleep) as set in Settings, for the day [offset] days from [day]. Handles sleep after midnight. */
+    fun rawWindow(p: Prefs, day: Long, offset: Int): LongArray {
         val s = at(day, p.wakeMin, offset)
         var e = at(day, p.sleepMin, offset)
         if (e <= s) e = at(day, p.sleepMin, offset + 1)
         return longArrayOf(s, e)
+    }
+
+    /** Awake window including one-off changes: an early wake-up or a moved bedtime. */
+    fun window(p: Prefs, day: Long, offset: Int): LongArray {
+        val w = rawWindow(p, day, offset)
+        if (p.earlyOrigStart > 0 && w[0] == p.earlyOrigStart) w[0] = p.earlyStart
+        if (p.bedOrigEnd > 0 && w[1] == p.bedOrigEnd) w[1] = p.bedNewEnd
+        return w
+    }
+
+    fun inSleepHours(p: Prefs, now: Long): Boolean {
+        val today = dayStart(now)
+        for (i in -1..0) {
+            val w = window(p, today, i)
+            if (now >= w[0] && now < w[1]) return false
+        }
+        return true
+    }
+
+    /** End of the awake window we're in now, or 0 during sleep hours. */
+    fun awakeEnd(p: Prefs, now: Long): Long {
+        val today = dayStart(now)
+        for (i in -1..0) {
+            val w = window(p, today, i)
+            if (now >= w[0] && now < w[1]) return w[1]
+        }
+        return 0L
+    }
+
+    private fun nextWakeRaw(p: Prefs, now: Long): Long {
+        val today = dayStart(now)
+        for (i in 0..1) {
+            val w = rawWindow(p, today, i)
+            if (w[0] > now) return w[0]
+        }
+        return 0L
+    }
+
+    /** "I'm up" is offered during sleep hours, up to 8 hours before the usual wake-up. */
+    fun canWakeEarly(p: Prefs, now: Long): Boolean {
+        if (p.mode == Mode.NONE || !inSleepHours(p, now)) return false
+        val s = nextWakeRaw(p, now)
+        return s > 0 && s - now <= 8 * 60 * MIN
+    }
+
+    fun modeName(p: Prefs): String = when (p.mode) {
+        Mode.INTERVAL -> when (p.intervalMin) {
+            15 -> "Every 15 min"
+            30 -> "Every 30 min"
+            60 -> "Every hour"
+            180 -> "Every 3 hours"
+            else -> "Every ${p.intervalMin} min"
+        }
+        Mode.DAYNIGHT -> "Day and night"
+        Mode.FOURDAY -> "4 times a day"
+        else -> ""
     }
 
     fun fmt(t: Long): String = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date(t)).lowercase()
@@ -128,7 +184,9 @@ object Engine {
         val today = dayStart(now)
         var best = Long.MAX_VALUE
         for (d in 0..1) for (m in times) {
-            val t = at(today, m, d)
+            var t = at(today, m, d)
+            // Up early: the morning dose moves to 5 minutes after "I'm up".
+            if (p.earlyStart > 0 && m == p.dayMin && dayStart(t) == dayStart(p.earlyOrigStart)) t = p.earlyStart + EDGE_MS
             if (t > now + 1_000L && t > p.lastFireMs + 1_000L && t < best) best = t
         }
         return Event(best, TYPE_DOSE, false)
@@ -303,6 +361,38 @@ object Engine {
             p.endMs = if (days > 0) window(p, dayStart(System.currentTimeMillis()), days - 1)[1] else 0L
         }
         reschedule(ctx)
+    }
+
+    fun wakeEarly(ctx: Context) {
+        val p = Prefs(ctx)
+        val now = System.currentTimeMillis()
+        val s = nextWakeRaw(p, now)
+        if (s == 0L) return
+        p.earlyOrigStart = s
+        p.earlyStart = now
+        p.addLog(now, "Up early")
+        reschedule(ctx)
+    }
+
+    /** Moves tonight's bedtime later. The current reminder stays open as a regular dose. Returns the new bedtime. */
+    fun moveBedtime(ctx: Context, minutes: Int): Long {
+        val p = Prefs(ctx)
+        val now = System.currentTimeMillis()
+        val today = dayStart(now)
+        for (i in -1..0) {
+            val raw = rawWindow(p, today, i)
+            val w = window(p, today, i)
+            if (now >= w[0] && now <= w[1] + 3 * 60 * MIN) {
+                p.bedOrigEnd = raw[1]
+                p.bedNewEnd = maxOf(w[1] + minutes * MIN, now + 10 * MIN)
+                p.lastSleepDoseMs = 0L
+                p.currentIsSleep = false
+                p.addLog(now, "Bedtime moved to " + fmt(p.bedNewEnd))
+                reschedule(ctx)
+                return p.bedNewEnd
+            }
+        }
+        return 0L
     }
 
     fun startNap(ctx: Context, minutes: Int) {

@@ -20,6 +20,8 @@ class Prefs(ctx: Context) {
     private fun gl(k: String): Long = p.getLong(k, 0L)
     private fun sl(k: String, v: Long) { p.edit().putLong(k, v).commit() }
     private fun gb(k: String): Boolean = p.getBoolean(k, false)
+    private fun gf(k: String): Float = p.getFloat(k, 0f)
+    private fun sf(k: String, v: Float) { p.edit().putFloat(k, v).commit() }
     private fun sb(k: String, v: Boolean) { p.edit().putBoolean(k, v).commit() }
 
     var setupDone: Boolean
@@ -52,6 +54,39 @@ class Prefs(ctx: Context) {
     var volume: Int
         get() = gi("volume", 70)
         set(v) = si("volume", v)
+
+    /** 0 = day to night, 1 = always light, 2 = always dark */
+    var themeMode: Int
+        get() = gi("themeMode", 0)
+        set(v) = si("themeMode", v)
+    /** 0 = 7 pm to 7 am, 1 = sunset to sunrise */
+    var nightSource: Int
+        get() = gi("nightSource", 0)
+        set(v) = si("nightSource", v)
+    var hasLoc: Boolean
+        get() = gb("hasLoc")
+        set(v) = sb("hasLoc", v)
+    var lat: Float
+        get() = gf("lat")
+        set(v) = sf("lat", v)
+    var lon: Float
+        get() = gf("lon")
+        set(v) = sf("lon", v)
+
+    /** Tonight's bedtime, moved from the before-sleep reminder. */
+    var bedOrigEnd: Long
+        get() = gl("bedOrigEnd")
+        set(v) = sl("bedOrigEnd", v)
+    var bedNewEnd: Long
+        get() = gl("bedNewEnd")
+        set(v) = sl("bedNewEnd", v)
+    /** Today's wake-up, moved earlier with "I'm up". */
+    var earlyOrigStart: Long
+        get() = gl("earlyOrigStart")
+        set(v) = sl("earlyOrigStart", v)
+    var earlyStart: Long
+        get() = gl("earlyStart")
+        set(v) = sl("earlyStart", v)
 
     /** The clock for the next dose counts from here. */
     var anchorMs: Long

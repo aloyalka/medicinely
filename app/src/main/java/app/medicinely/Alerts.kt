@@ -54,7 +54,7 @@ object Alerts {
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Medicine Time")
             .setContentText(text)
-            .setColor(if (p.currentIsSleep) C.NIGHT else C.TEAL)
+            .setColor(if (p.currentIsSleep || Theme.isNight(ctx)) Pals.NIGHT.acc else 0xFFC77A3E.toInt())
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open)

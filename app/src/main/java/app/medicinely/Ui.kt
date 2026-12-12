@@ -1,69 +1,197 @@
 package app.medicinely
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Colours from the Medicinely design. */
-object C {
-    val BG = 0xFFF5F6F3.toInt()
-    val WHITE = 0xFFFFFFFF.toInt()
-    val INK = 0xFF1E2B2F.toInt()
-    val MUTED = 0xFF55636A.toInt()
-    val BORDER = 0xFFDDE2DF.toInt()
-    val TEAL = 0xFF2E6B66.toInt()
-    val TEAL_DARK = 0xFF1F4F4B.toInt()
-    val TEAL_TINT = 0xFFE3EFED.toInt()
-    val TEAL_LINE = 0xFFB9D6D1.toInt()
-    val AMBER = 0xFF7A4B00.toInt()
-    val AMBER_BG = 0xFFFBEFD9.toInt()
-    val AMBER_LINE = 0xFFE8C98F.toInt()
-    val NIGHT = 0xFF1F2647.toInt()
-    val NIGHT_INK = 0xFF2F3A73.toInt()
-    val NIGHT_TINT = 0xFFE9EBF7.toInt()
-    val NIGHT_TEXT = 0xFFEEF0FF.toInt()
-    val NIGHT_SOFT = 0xFFC9CEF2.toInt()
-    val NIGHT_BTN = 0xFF2A3260.toInt()
-    val NIGHT_LINE = 0xFF4A5590.toInt()
-    val RED = 0xFFA1302A.toInt()
+/** The Outfit font, bundled with the app. */
+object Fonts {
+    var regular: Typeface = Typeface.DEFAULT
+    var bold: Typeface = Typeface.DEFAULT_BOLD
+    private var loaded = false
+
+    fun init(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        try {
+            regular = Typeface.Builder(ctx.assets, "fonts/Outfit.ttf").setFontVariationSettings("'wght' 400").build()
+            bold = Typeface.Builder(ctx.assets, "fonts/Outfit.ttf").setFontVariationSettings("'wght' 700").build()
+        } catch (e: Exception) {
+            regular = Typeface.DEFAULT
+            bold = Typeface.DEFAULT_BOLD
+        }
+    }
+}
+
+/** Draws the Medicinely shapes: a smooth squircle for buttons and cards, the four-lobed blob for Taken. */
+class ShapeBg(
+    private val kind: Int,
+    private val fill: Int,
+    private val stroke: Int = 0,
+    private val strokeW: Float = 0f,
+    private val maxCorner: Float = Float.MAX_VALUE
+) : Drawable() {
+    companion object {
+        const val SQUIRCLE = 0
+        const val BLOB = 1
+        private val BLOB_PTS = floatArrayOf(
+            118f, 18f, 128f, 2f, 152f, 2f,
+            180f, 2f, 198f, 20f, 198f, 48f,
+            198f, 72f, 182f, 82f, 182f, 100f,
+            182f, 118f, 198f, 128f, 198f, 152f,
+            198f, 180f, 180f, 198f, 152f, 198f,
+            128f, 198f, 118f, 182f, 100f, 182f,
+            82f, 182f, 72f, 198f, 48f, 198f,
+            20f, 198f, 2f, 180f, 2f, 152f,
+            2f, 128f, 18f, 118f, 18f, 100f,
+            18f, 82f, 2f, 72f, 2f, 48f,
+            2f, 20f, 20f, 2f, 48f, 2f,
+            72f, 2f, 82f, 18f, 100f, 18f
+        )
+    }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    override fun onBoundsChange(b: Rect) {
+        path.reset()
+        val inset = strokeW / 2f
+        val x0 = b.left + inset
+        val y0 = b.top + inset
+        val x1 = b.right - inset
+        val y1 = b.bottom - inset
+        if (kind == BLOB) {
+            val sx = (x1 - x0) / 200f
+            val sy = (y1 - y0) / 200f
+            path.moveTo(x0 + 100f * sx, y0 + 18f * sy)
+            var i = 0
+            while (i < BLOB_PTS.size) {
+                path.cubicTo(
+                    x0 + BLOB_PTS[i] * sx, y0 + BLOB_PTS[i + 1] * sy,
+                    x0 + BLOB_PTS[i + 2] * sx, y0 + BLOB_PTS[i + 3] * sy,
+                    x0 + BLOB_PTS[i + 4] * sx, y0 + BLOB_PTS[i + 5] * sy
+                )
+                i += 6
+            }
+            path.close()
+        } else {
+            val k = minOf(minOf(x1 - x0, y1 - y0) * 0.47f, maxCorner)
+            val a = 0.267f * k
+            path.moveTo(x0 + k, y0)
+            path.lineTo(x1 - k, y0)
+            path.cubicTo(x1 - a, y0, x1, y0 + a, x1, y0 + k)
+            path.lineTo(x1, y1 - k)
+            path.cubicTo(x1, y1 - a, x1 - a, y1, x1 - k, y1)
+            path.lineTo(x0 + k, y1)
+            path.cubicTo(x0 + a, y1, x0, y1 - a, x0, y1 - k)
+            path.lineTo(x0, y0 + k)
+            path.cubicTo(x0, y0 + a, x0 + a, y0, x0 + k, y0)
+            path.close()
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        if (Color.alpha(fill) > 0) {
+            paint.style = Paint.Style.FILL
+            paint.color = fill
+            canvas.drawPath(path, paint)
+        }
+        if (stroke != 0 && strokeW > 0f) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = strokeW
+            paint.color = stroke
+            canvas.drawPath(path, paint)
+        }
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+fun Context.dpf(v: Int): Float = v * resources.displayMetrics.density
+
+private fun Context.ripple(kind: Int, dark: Boolean, maxCorner: Float): Drawable =
+    RippleDrawable(
+        ColorStateList.valueOf(if (dark) 0x33FFFFFF else 0x22000000),
+        null,
+        ShapeBg(kind, Color.BLACK, maxCorner = maxCorner)
+    )
 
 fun Context.label(s: String, sp: Float, color: Int, bold: Boolean = false): TextView =
     TextView(this).apply {
         text = s
         textSize = sp
         setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-        setLineSpacing(0f, 1.15f)
+        typeface = if (bold) Fonts.bold else Fonts.regular
+        setLineSpacing(0f, 1.12f)
     }
 
-fun Context.rounded(fill: Int, stroke: Int = 0, radiusDp: Int = 16): GradientDrawable =
-    GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = dp(radiusDp).toFloat()
-        if (stroke != 0) setStroke(dp(1), stroke)
-    }
-
-fun Context.bigButton(
-    s: String, fill: Int, fg: Int, stroke: Int = 0,
-    sp: Float = 20f, bold: Boolean = false, onClick: () -> Unit
+/** A squircle button. [stroke] draws an outline instead of a fill when fill is transparent. */
+fun Context.btn(
+    s: String, fill: Int, fg: Int, sp: Float = 19f, bold: Boolean = false,
+    stroke: Int = 0, dark: Boolean = T.c.dark, onClick: () -> Unit
 ): Button =
     Button(this).apply {
         text = s
         isAllCaps = false
         textSize = sp
         setTextColor(fg)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-        background = rounded(fill, stroke, 16)
+        typeface = if (bold) Fonts.bold else Fonts.regular
+        val corner = dpf(26)
+        background = ShapeBg(ShapeBg.SQUIRCLE, fill, stroke, if (stroke != 0) dpf(2) else 0f, corner)
+        foreground = ripple(ShapeBg.SQUIRCLE, dark, corner)
         stateListAnimator = null
-        setPadding(dp(16), 0, dp(16), 0)
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(dp(10), 0, dp(10), 0)
+        gravity = Gravity.CENTER
+        setOnClickListener { onClick() }
+    }
+
+/** The four-lobed Taken button. */
+fun Context.blobButton(s: String, fill: Int, fg: Int, dark: Boolean, onClick: () -> Unit): Button =
+    Button(this).apply {
+        text = s
+        isAllCaps = false
+        textSize = 32f
+        setTextColor(fg)
+        typeface = Fonts.bold
+        background = ShapeBg(ShapeBg.BLOB, fill)
+        foreground = ripple(ShapeBg.BLOB, dark, Float.MAX_VALUE)
+        stateListAnimator = null
+        gravity = Gravity.CENTER
+        setOnClickListener { onClick() }
+    }
+
+fun Context.iconBtn(res: Int, desc: String, fill: Int, tint: Int, dark: Boolean, onClick: () -> Unit): ImageButton =
+    ImageButton(this).apply {
+        setImageResource(res)
+        imageTintList = ColorStateList.valueOf(tint)
+        contentDescription = desc
+        val corner = dpf(20)
+        background = ShapeBg(ShapeBg.SQUIRCLE, fill, maxCorner = corner)
+        foreground = ripple(ShapeBg.SQUIRCLE, dark, corner)
         setOnClickListener { onClick() }
     }
 
@@ -93,5 +221,32 @@ fun Context.row(): LinearLayout = LinearLayout(this).apply {
     gravity = Gravity.CENTER_VERTICAL
 }
 
-fun Context.card(fill: Int, stroke: Int = 0, padDp: Int = 20): LinearLayout =
-    column(padDp).apply { background = rounded(fill, stroke, 20) }
+fun Context.card(fill: Int, padDp: Int = 20, stroke: Int = 0): LinearLayout =
+    column(padDp).apply {
+        background = ShapeBg(ShapeBg.SQUIRCLE, fill, stroke, if (stroke != 0) dpf(2) else 0f, dpf(30))
+    }
+
+/** A grid of buttons, [cols] per row. */
+fun Context.grid(items: List<View>, cols: Int, heightDp: Int, gapDp: Int = 10): LinearLayout {
+    val g = column(0)
+    var r: LinearLayout? = null
+    items.forEachIndexed { i, v ->
+        if (i % cols == 0) {
+            r = row()
+            g.add(r!!, if (i == 0) 0 else gapDp)
+        }
+        r!!.add(v, if (i % cols == 0) 0 else gapDp, heightDp)
+    }
+    val rem = items.size % cols
+    if (rem != 0) for (k in rem until cols) r!!.add(View(this), gapDp, heightDp)
+    return g
+}
+
+/** A themed bottom-sheet style dialog around [content]. */
+fun Activity.sheet(content: View, pal: Pal = T.c): AlertDialog {
+    val d = AlertDialog.Builder(this).setView(content).create()
+    d.window?.setBackgroundDrawable(
+        InsetDrawable(ShapeBg(ShapeBg.SQUIRCLE, pal.bg, maxCorner = dpf(32)), dp(16))
+    )
+    return d
+}

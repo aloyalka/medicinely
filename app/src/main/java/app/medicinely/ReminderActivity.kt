@@ -9,9 +9,11 @@ import android.widget.LinearLayout
 
 /** The full-screen "Medicine Time" card, shown over the lock screen. */
 class ReminderActivity : Activity() {
+    private var movedTo = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Fonts.init(this)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         build()
@@ -22,72 +24,66 @@ class ReminderActivity : Activity() {
         build()
     }
 
+    private fun centered(s: String, sp: Float, color: Int, bold: Boolean = false) =
+        label(s, sp, color, bold).apply { gravity = Gravity.CENTER }
+
     private fun build() {
         val p = Prefs(this)
         if (p.pendingDueMs == 0L) { finish(); return }
-        val night = p.currentIsSleep
-        val bg = if (night) C.NIGHT else C.TEAL_TINT
-        val fg = if (night) C.NIGHT_TEXT else C.TEAL_DARK
-        val soft = if (night) C.NIGHT_SOFT else C.TEAL_DARK
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        T.use(this)
+        val sleep = p.currentIsSleep
+        val c = if (sleep) Pals.SLEEP else T.c
+        window.statusBarColor = c.bg
+        window.navigationBarColor = c.bg
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility =
-            if (night) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            if (c.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
 
         val root = column(24)
-        root.setBackgroundColor(bg)
+        root.setBackgroundColor(c.bg)
         root.gravity = Gravity.CENTER_HORIZONTAL
 
-        val time = label(Engine.fmt(System.currentTimeMillis()), 22f, soft)
-        time.gravity = Gravity.CENTER
-        root.add(time, 64)
-        val title = label("Medicine Time", 46f, fg, true)
-        title.gravity = Gravity.CENTER
-        root.add(title, 8)
+        root.add(centered(Engine.fmt(System.currentTimeMillis()), 22f, c.muted), 36)
+        root.add(centered("Medicine Time", 46f, c.text, true), 4)
 
-        if (night) {
-            val pill = card(C.NIGHT_BTN, padDp = 14)
-            val t = label("Before-sleep dose", 20f, C.NIGHT_TEXT, true)
-            t.gravity = Gravity.CENTER
-            pill.add(t)
-            root.add(pill, 16)
-            val s = label("Last reminder until " + Engine.fmtMin(p.wakeMin + 5), 18f, C.NIGHT_SOFT)
-            s.gravity = Gravity.CENTER
-            root.add(s, 10)
-        } else if (p.missedFlag) {
-            val m = card(C.AMBER_BG, C.AMBER_LINE, 16)
-            val a = label("You may have missed a dose", 20f, C.AMBER, true)
-            a.gravity = Gravity.CENTER
-            m.add(a)
-            if (p.missedAtMs > 0) {
-                val b = label("The " + Engine.fmt(p.missedAtMs) + " dose wasn't marked taken", 18f, C.AMBER)
-                b.gravity = Gravity.CENTER
-                m.add(b, 4)
+        if (sleep) {
+            val pill = card(c.tile, 12)
+            pill.add(centered("Before-sleep dose", 19f, c.text, true))
+            root.add(pill, 14)
+            root.add(centered("Last reminder until " + Engine.fmtMin(p.wakeMin + 5), 17f, c.muted), 8)
+        } else {
+            root.add(centered(Engine.modeName(p), 19f, c.muted), 6)
+            if (movedTo > 0) {
+                val b = card(c.tile, 14)
+                b.add(centered("Bedtime moved to " + Engine.fmt(movedTo) + " tonight", 18f, c.text, true))
+                root.add(b, 14)
             }
-            root.add(m, 16)
+            if (p.missedFlag) {
+                val m = card(c.warnBg, 16)
+                m.add(centered("You may have missed a dose", 19f, c.warnText, true))
+                if (p.missedAtMs > 0) m.add(centered("The " + Engine.fmt(p.missedAtMs) + " dose wasn't marked taken", 17f, c.warnText), 4)
+                root.add(m, 14)
+            }
         }
 
-        val spacer = View(this)
-        root.addView(spacer, LinearLayout.LayoutParams(1, 0, 1f))
+        root.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        val takenLabel = if (p.missedFlag && !sleep) "Taken now" else "Taken"
+        val taken = blobButton(takenLabel, c.acc, c.ink, c.dark) { taken() }
+        val size = dp(if (sleep) 200 else 224)
+        root.addView(taken, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        root.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
-        val takenLabel = if (p.missedFlag && !night) "Taken now" else "Taken"
-        val taken = if (night) bigButton(takenLabel, C.NIGHT_TEXT, C.NIGHT, sp = 28f, bold = true) { taken() }
-                    else bigButton(takenLabel, C.TEAL, C.WHITE, sp = 28f, bold = true) { taken() }
-        root.add(taken, 0, 88)
-
-        val nn = label("Not now, remind me in", 19f, soft)
-        nn.gravity = Gravity.CENTER
-        root.add(nn, 20)
-        val r = row()
-        val choices = if (night) listOf(15, 30) else listOf(15, 30, 60)
-        choices.forEachIndexed { i, m ->
-            val name = if (m == 60) "1 hour" else "$m min"
-            val b = if (night) bigButton(name, C.NIGHT_BTN, C.NIGHT_TEXT, C.NIGHT_LINE) { later(m) }
-                    else bigButton(name, C.WHITE, C.TEAL_DARK, C.TEAL_LINE) { later(m) }
-            r.add(b, if (i == 0) 0 else 10, 64)
+        if (sleep) {
+            root.add(centered("Still up? Move bedtime by", 18f, c.muted), 8)
+            val opts = listOf("30 min" to 30, "1 hr" to 60, "1.5 hrs" to 90)
+            root.add(grid(opts.map { (n, m) -> btn(n, c.tile, c.text, 18f, dark = true) { move(m) } }, 3, 60, 8), 10)
+            root.add(centered("Chimes carry on until your new bedtime, tonight only.", 15f, c.muted), 8)
+            root.add(btn("Remind me in 15 min", c.bg, c.text, 17f, stroke = c.line, dark = true) { later(15) }, 12, 52)
+        } else {
+            root.add(centered("Not now, remind me in", 18f, c.muted), 8)
+            val opts = listOf("15 min" to 15, "30 min" to 30, "1 hour" to 60)
+            root.add(grid(opts.map { (n, m) -> btn(n, c.tile, c.text, 18f, dark = c.dark) { later(m) } }, 3, 60, 8), 10)
         }
-        root.add(r, 10)
         setContentView(root)
     }
 
@@ -99,5 +95,10 @@ class ReminderActivity : Activity() {
     private fun later(minutes: Int) {
         Engine.delay(this, minutes)
         finish()
+    }
+
+    private fun move(minutes: Int) {
+        movedTo = Engine.moveBedtime(this, minutes)
+        build()
     }
 }

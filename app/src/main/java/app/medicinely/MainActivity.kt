@@ -2,11 +2,14 @@ package app.medicinely
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.NotificationManager
 import android.app.TimePickerDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,7 +25,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
     private lateinit var p: Prefs
@@ -31,6 +38,7 @@ class MainActivity : Activity() {
     private var setupStep = 1
     private var updateUrl: String? = null
     private var scroller: ScrollView? = null
+    private val c: Pal get() = T.c
 
     private val tick = object : Runnable {
         override fun run() {
@@ -42,12 +50,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         p = Prefs(this)
+        Fonts.init(this)
         Alerts.channels(this)
-        window.statusBarColor = C.BG
-        window.navigationBarColor = C.BG
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         screen = if (p.setupDone) "home" else "setup"
         Updater.check(this) { url ->
             updateUrl = url
@@ -58,6 +62,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         Engine.reschedule(this)
+        if (p.nightSource == 1) refreshLocationQuietly()
         render(keepScroll = true)
         handler.removeCallbacks(tick)
         handler.postDelayed(tick, 30_000L)
@@ -79,10 +84,20 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_LOCATION) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) findLocation()
+            else toast("Location not allowed. The night look stays 7 pm to 7 am.")
+        }
         render(keepScroll = true)
     }
 
     private fun render(keepScroll: Boolean = false) {
+        T.use(this)
+        window.statusBarColor = c.bg
+        window.navigationBarColor = c.bg
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility =
+            if (c.dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         val y = if (keepScroll) (scroller?.scrollY ?: 0) else 0
         val content = when (screen) {
             "setup" -> setupView()
@@ -90,7 +105,7 @@ class MainActivity : Activity() {
             else -> homeView()
         }
         val sv = ScrollView(this)
-        sv.setBackgroundColor(C.BG)
+        sv.setBackgroundColor(c.bg)
         sv.isFillViewport = true
         sv.addView(content)
         setContentView(sv)
@@ -100,6 +115,20 @@ class MainActivity : Activity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
+    private fun bigTime(t: Long): View {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.BOTTOM
+        r.isBaselineAligned = true
+        r.addView(label(SimpleDateFormat("h:mm", Locale.ENGLISH).format(Date(t)), 84f, c.text, true).apply {
+            letterSpacing = -0.03f
+            includeFontPadding = false
+        })
+        val ampm = label(SimpleDateFormat("a", Locale.ENGLISH).format(Date(t)).lowercase(), 26f, c.text, true)
+        r.addView(ampm, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        return r
+    }
+
     // ---------------- Home ----------------
 
     private fun homeView(): View {
@@ -107,112 +136,119 @@ class MainActivity : Activity() {
         val col = column(24)
 
         val head = row()
-        head.add(label("Medicinely", 22f, C.TEAL, true))
-        head.add(bigButton("Settings", C.WHITE, C.INK, C.BORDER, sp = 17f) { screen = "settings"; render() }, 0, 48, 0f)
+        head.add(label("Medicinely", 22f, c.text, true))
+        head.addView(
+            iconBtn(R.drawable.ic_settings, "Settings", c.tile, c.text, c.dark) { screen = "settings"; render() },
+            LinearLayout.LayoutParams(dp(52), dp(52))
+        )
         col.add(head)
 
         updateUrl?.let { url ->
-            val c = card(C.TEAL_TINT)
-            c.add(label("A new version of Medicinely is ready", 19f, C.TEAL_DARK, true))
-            c.add(label("It downloads in your browser. Open the file to install it.", 17f, C.TEAL_DARK), 4)
-            c.add(bigButton("Update now", C.TEAL, C.WHITE, bold = true) {
+            val u = card(c.tile)
+            u.add(label("A new version of Medicinely is ready", 19f, c.text, true))
+            u.add(label("It downloads in your browser. Open the file to install it.", 16f, c.muted), 4)
+            u.add(btn("Update now", c.acc, c.ink, bold = true) {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }, 12, 56)
-            col.add(c, 20)
+            col.add(u, 20)
         }
 
-        if (p.napUntilMs > now) {
-            val c = card(C.NIGHT_TINT, padDp = 24)
-            c.add(label("Napping until", 18f, C.NIGHT_INK))
-            c.add(label(Engine.fmt(p.napUntilMs), 48f, C.NIGHT_INK, true))
-            c.add(label("No chimes until then. Doses still show as silent notifications.", 18f, C.NIGHT_INK), 6)
-            c.add(bigButton("I'm awake", C.NIGHT_INK, C.WHITE, bold = true) { Engine.awake(this); render() }, 16, 64)
-            c.add(bigButton("Extend nap by 30 min", C.WHITE, C.NIGHT_INK, C.BORDER, sp = 19f) {
-                Engine.extendNap(this); render()
-            }, 10, 56)
-            col.add(c, 20)
+        val napping = p.napUntilMs > now
+        if (napping) {
+            val n = card(c.tile, 22)
+            n.add(label("Napping until", 18f, c.muted))
+            n.add(label(Engine.fmt(p.napUntilMs), 46f, c.text, true))
+            n.add(label("No chimes until then. Doses still show as silent notifications.", 17f, c.text), 6)
+            n.add(btn("I'm awake", c.acc, c.ink, bold = true) { Engine.awake(this); render() }, 16, 62)
+            n.add(btn("Extend nap by 30 min", c.tile, c.text, 18f, stroke = c.line) { Engine.extendNap(this); render() }, 10, 54)
+            col.add(n, 20)
         }
 
+        val sleepHours = p.mode != Mode.NONE && Engine.inSleepHours(p, now)
         if (p.mode == Mode.NONE) {
-            val c = card(C.WHITE, C.BORDER, 24)
-            c.add(label("No reminders running", 26f, C.INK, true))
-            c.add(label("Choose how often below to start.", 19f, C.MUTED), 6)
-            col.add(c, 20)
+            col.add(label("No reminders running", 32f, c.text, true), 28)
+            col.add(label("Choose how often below to start.", 19f, c.muted), 6)
         } else {
             val next = Engine.nextDose(p, now)
-            val c = card(C.WHITE, C.BORDER, 24)
             if (next == null) {
-                c.add(label("Course ends today", 22f, C.INK, true))
+                col.add(label("Course ends today", 28f, c.text, true), 28)
             } else {
                 val kicker = when {
+                    sleepHours && p.pendingDueMs == 0L -> "Reminders start at"
                     next.sleep -> "Next dose · before sleep"
                     !Engine.isToday(next.time) -> "Next dose · tomorrow"
                     else -> "Next dose"
                 }
-                c.add(label(kicker, 18f, if (next.sleep) C.NIGHT_INK else C.MUTED, next.sleep))
-                c.add(label(Engine.fmt(next.time), 56f, C.INK, true))
-                c.add(label("in " + Engine.duration(next.time - now), 20f, C.TEAL))
+                col.add(label(kicker, 18f, c.muted), 28)
+                col.add(bigTime(next.time), 2)
+                val sub = if (sleepHours && p.pendingDueMs == 0L) "Sleep hours. Chimes are paused."
+                          else "in " + Engine.duration(next.time - now)
+                col.add(label(sub, 20f, c.text), 6)
             }
-            if (p.lastTakenMs > 0) c.add(label("Last taken at " + Engine.fmtDay(p.lastTakenMs), 17f, C.MUTED), 12)
-            if (p.courseDays > 0 && p.endMs > 0) c.add(label("Course ends " + Engine.fmtDay(p.endMs), 17f, C.MUTED), 4)
-            col.add(c, 20)
+            if (p.lastTakenMs > 0) col.add(label("Last taken at " + Engine.fmtDay(p.lastTakenMs), 17f, c.muted), 10)
+            val end = Engine.awakeEnd(p, now)
+            if (p.mode == Mode.INTERVAL && end > 0 && next != null && !next.sleep) {
+                col.add(label("Before-sleep dose at " + Engine.fmt(end - Engine.EDGE_MS), 17f, c.muted), 4)
+            }
+            if (p.courseDays > 0 && p.endMs > 0) col.add(label("Course ends " + Engine.fmtDay(p.endMs), 17f, c.muted), 4)
+
+            if (p.pendingDueMs == 0L && Engine.canWakeEarly(p, now)) {
+                col.add(btn("I'm up, start reminders", c.acc, c.ink, 20f, bold = true) {
+                    Engine.wakeEarly(this); render()
+                }, 18, 66)
+                col.add(label("Your first chime comes 5 minutes after you tap.", 16f, c.muted).apply { gravity = Gravity.CENTER }, 8)
+            }
 
             if (p.pendingDueMs > 0) {
-                val m = card(C.AMBER_BG, C.AMBER_LINE)
-                m.add(label("The " + Engine.fmt(p.pendingDueMs) + " dose isn't marked taken", 19f, C.AMBER, true))
-                m.add(bigButton("Taken now", C.TEAL, C.WHITE, bold = true) { Engine.taken(this); render() }, 12, 64)
-                col.add(m, 16)
+                val m = card(c.warnBg)
+                m.add(label("The " + Engine.fmt(p.pendingDueMs) + " dose isn't marked taken", 19f, c.warnText, true))
+                m.add(btn("Taken now", c.acc, c.ink, bold = true) { Engine.taken(this); render() }, 12, 60)
+                col.add(m, 18)
             }
         }
 
-        col.add(label("How often", 18f, C.MUTED), 24)
+        col.add(label("How often", 18f, c.muted), 26)
         val opts = listOf(
             Triple("Every 15 min", Mode.INTERVAL, 15),
             Triple("Every 30 min", Mode.INTERVAL, 30),
             Triple("Every hour", Mode.INTERVAL, 60),
             Triple("Every 3 hours", Mode.INTERVAL, 180),
-            Triple("Day and night", Mode.DAYNIGHT, 0),
-            Triple("4 times a day", Mode.FOURDAY, 0)
+            Triple("4 times a day", Mode.FOURDAY, 0),
+            Triple("Day and night", Mode.DAYNIGHT, 0)
         )
-        for (r in 0..2) {
-            val line = row()
-            for (k in 0..1) {
-                val (name, mode, iv) = opts[r * 2 + k]
-                val active = p.mode == mode && (mode != Mode.INTERVAL || p.intervalMin == iv)
-                val btn = if (active) {
-                    bigButton(name, C.TEAL, C.WHITE, bold = true) { if (mode != Mode.INTERVAL) askFixed(mode) }
-                } else {
-                    bigButton(name, C.WHITE, C.INK, C.BORDER) { choose(mode, iv, name) }
-                }
-                line.add(btn, if (k == 0) 0 else 10, 68)
-            }
-            col.add(line, 10)
+        val tiles = opts.map { (name, mode, iv) ->
+            val active = p.mode == mode && (mode != Mode.INTERVAL || p.intervalMin == iv)
+            if (active) btn(name, c.acc, c.ink, 18f, bold = true) { if (mode != Mode.INTERVAL) askFixed(mode) }
+            else btn(name, c.tile, c.text, 18f) { choose(mode, iv, name) }
         }
+        col.add(grid(tiles, 2, 64), 10)
 
-        if (p.mode != Mode.NONE && p.napUntilMs <= now) {
-            col.add(bigButton("Take a nap", C.WHITE, C.NIGHT_INK, C.BORDER) { askNap() }, 16, 64)
+        if (p.mode != Mode.NONE && !napping && !sleepHours) {
+            col.add(btn("Take a nap", c.tile, c.text) { askNap() }, 12, 60)
         }
 
         val log = p.logSince(Engine.dayStart(now)).takeLast(8)
         if (log.isNotEmpty()) {
-            col.add(label("Today", 18f, C.MUTED), 24)
+            col.add(label("Today", 18f, c.muted), 26)
+            val list = column(0)
             for ((t, s) in log) {
                 val line = row()
-                line.add(label(Engine.fmt(t), 18f, C.INK))
-                val color = when {
-                    s == "Taken" -> C.TEAL
-                    s == "Missed" -> C.AMBER
-                    else -> C.MUTED
+                line.setPadding(0, dp(8), 0, dp(8))
+                line.add(label(Engine.fmt(t), 18f, c.text))
+                val color = when (s) {
+                    "Missed" -> c.red
+                    "Taken" -> c.text
+                    else -> c.muted
                 }
-                val st = label(s, 18f, color, s == "Missed")
-                st.gravity = Gravity.END
-                line.add(st)
-                col.add(line, 8)
+                line.add(label(s, 18f, color, s == "Missed").apply { gravity = Gravity.END })
+                list.add(line)
+                list.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
             }
+            col.add(list, 4)
         }
 
         if (p.mode != Mode.NONE) {
-            col.add(bigButton("Stop reminders", C.BG, C.RED, sp = 18f) { askStop() }, 28, 52)
+            col.add(btn("Stop reminders", c.bg, c.red, 18f) { askStop() }, 24, 50)
         }
         return col
     }
@@ -248,29 +284,31 @@ class MainActivity : Activity() {
     private fun askFixed(mode: Int) {
         val four = mode == Mode.FOURDAY
         pickTime(if (four) "Morning dose" else "Daytime dose", p.dayMin) { day ->
-            pickTime("Night dose", p.nightMin) { night ->
-                val times = Engine.fixedTimes(mode, day, night)
-                when {
-                    day == night -> toast("The two times need to be different")
-                    four && times.size < 4 ->
-                        toast("Morning and night times need to be different from 2:00 pm and 6:00 pm")
-                    else -> {
-                        val ev = Engine.fixedDose(p, System.currentTimeMillis(), times)
-                        val starting = p.mode == Mode.NONE
-                        val switching = !starting && p.mode != mode
-                        val list = times.map { Engine.fmtMin(it) }
-                        val desc = "Every day at " + list.dropLast(1).joinToString(", ") + " and " + list.last()
-                        val name = if (four) "4 times a day" else "day and night"
-                        confirm(
-                            when { starting -> "Start $name?"; switching -> "Switch to $name?"; else -> "Use these times?" },
-                            "Next chime", Engine.fmtDay(ev.time), desc,
-                            when { starting -> "Start"; switching -> "Switch"; else -> "Save times" },
-                            "Cancel"
-                        ) {
-                            p.dayMin = day
-                            p.nightMin = night
-                            Engine.start(this, mode, 0)
-                            render()
+            pickTime("Night dose", p.nightMin) { rawNight ->
+                checkNoon(rawNight, "night dose") { night ->
+                    val times = Engine.fixedTimes(mode, day, night)
+                    when {
+                        day == night -> toast("The two times need to be different")
+                        four && times.size < 4 ->
+                            toast("Morning and night times need to be different from 2:00 pm and 6:00 pm")
+                        else -> {
+                            val ev = Engine.fixedDose(p, System.currentTimeMillis(), times)
+                            val starting = p.mode == Mode.NONE
+                            val switching = !starting && p.mode != mode
+                            val list = times.map { Engine.fmtMin(it) }
+                            val desc = "Every day at " + list.dropLast(1).joinToString(", ") + " and " + list.last()
+                            val name = if (four) "4 times a day" else "day and night"
+                            confirm(
+                                when { starting -> "Start $name?"; switching -> "Switch to $name?"; else -> "Use these times?" },
+                                "Next chime", Engine.fmtDay(ev.time), desc,
+                                when { starting -> "Start"; switching -> "Switch"; else -> "Save times" },
+                                "Cancel"
+                            ) {
+                                p.dayMin = day
+                                p.nightMin = night
+                                Engine.start(this, mode, 0)
+                                render()
+                            }
                         }
                     }
                 }
@@ -280,28 +318,25 @@ class MainActivity : Activity() {
 
     private fun askNap() {
         val v = column(24)
-        v.add(label("Nap for how long?", 26f, C.INK, true))
-        v.add(label("No chimes during the nap. Doses still appear as silent notifications.", 17f, C.MUTED), 8)
-        val d = AlertDialog.Builder(this).setView(v).create()
-        for ((name, m) in listOf("30 min" to 30, "1 hour" to 60, "1.5 hours" to 90, "2 hours" to 120)) {
-            v.add(bigButton(name, C.WHITE, C.NIGHT_INK, C.BORDER) {
-                d.dismiss(); Engine.startNap(this, m); render()
-            }, 10, 60)
-        }
-        v.add(bigButton("Other length", C.WHITE, C.INK, C.BORDER) {
+        v.add(label("Nap for how long?", 26f, c.text, true))
+        v.add(label("No chimes during the nap. Doses still appear as silent notifications.", 17f, c.muted), 8)
+        val d = sheet(v)
+        val lengths = listOf("30 min" to 30, "1 hour" to 60, "1.5 hours" to 90, "2 hours" to 120)
+        v.add(grid(lengths.map { (n, m) -> btn(n, c.tile, c.text) { d.dismiss(); Engine.startNap(this, m); render() } }, 2, 60), 16)
+        v.add(btn("Other length", c.bg, c.text, stroke = c.line) {
             d.dismiss()
             askNumber("Nap length in minutes", 45) { n -> Engine.startNap(this, n); render() }
-        }, 10, 60)
+        }, 10, 56)
         d.show()
     }
 
     private fun askStop() {
         val v = column(24)
-        v.add(label("Stop all reminders?", 26f, C.INK, true))
-        v.add(label("No more chimes until you choose a frequency again.", 18f, C.MUTED), 8)
-        val d = AlertDialog.Builder(this).setView(v).create()
-        v.add(bigButton("Stop reminders", C.RED, C.WHITE, bold = true) { d.dismiss(); Engine.stop(this); render() }, 20, 64)
-        v.add(bigButton("Keep them", C.WHITE, C.INK, C.BORDER) { d.dismiss() }, 10, 64)
+        v.add(label("Stop all reminders?", 26f, c.text, true))
+        v.add(label("No more chimes until you choose how often again.", 18f, c.muted), 8)
+        val d = sheet(v)
+        v.add(btn("Stop reminders", c.red, c.bg, bold = true) { d.dismiss(); Engine.stop(this); render() }, 20, 62)
+        v.add(btn("Keep them", c.tile, c.text) { d.dismiss() }, 10, 62)
         d.show()
     }
 
@@ -312,104 +347,135 @@ class MainActivity : Activity() {
         yes: String, no: String, onYes: () -> Unit
     ) {
         val v = column(24)
-        v.add(label(title, 26f, C.INK, true))
-        val box = card(C.TEAL_TINT)
-        box.add(label(kicker, 17f, C.TEAL_DARK))
-        box.add(label(big, 36f, C.TEAL_DARK, true))
-        box.add(label(why, 17f, C.TEAL_DARK))
+        v.add(label(title, 26f, c.text, true))
+        val box = card(c.tile)
+        box.add(label(kicker, 17f, c.muted))
+        box.add(label(big, 34f, c.text, true))
+        box.add(label(why, 17f, c.text))
         v.add(box, 16)
-        val d = AlertDialog.Builder(this).setView(v).create()
-        v.add(bigButton(yes, C.TEAL, C.WHITE, bold = true) { d.dismiss(); onYes() }, 20, 64)
-        v.add(bigButton(no, C.WHITE, C.INK, C.BORDER) { d.dismiss() }, 10, 64)
+        val d = sheet(v)
+        v.add(btn(yes, c.acc, c.ink, bold = true) { d.dismiss(); onYes() }, 20, 62)
+        v.add(btn(no, c.tile, c.text) { d.dismiss() }, 10, 62)
+        d.show()
+    }
+
+    /** Catches a 12 o'clock AM/PM slip: noon for a sleep or night time, midnight for a wake-up time. */
+    private fun checkNoon(m: Int, what: String, onResult: (Int) -> Unit) {
+        val wake = what == "wake-up time"
+        if ((!wake && m != 12 * 60) || (wake && m != 0)) { onResult(m); return }
+        val v = column(24)
+        if (wake) {
+            v.add(label("Midnight or 12 noon?", 28f, c.text, true))
+            v.add(label("You set your wake-up time to 12:00 am, which is midnight.", 18f, c.text), 10)
+            v.add(label("Did you mean 12 noon?", 18f, c.text, true), 10)
+        } else {
+            v.add(label("12 noon or midnight?", 28f, c.text, true))
+            val extra = if (what == "sleep time") " Your last chime would come at 11:55 am." else ""
+            v.add(label("You set your $what to 12:00 pm, which is noon.$extra", 18f, c.text), 10)
+            v.add(label("Did you mean midnight?", 18f, c.text, true), 10)
+        }
+        val d = sheet(v)
+        d.setCancelable(false)
+        val fixed = if (wake) 12 * 60 else 0
+        v.add(btn(if (wake) "12 noon (12:00 pm)" else "Midnight (12:00 am)", c.acc, c.ink, bold = true) {
+            d.dismiss(); onResult(fixed)
+        }, 20, 62)
+        v.add(btn(if (wake) "Yes, midnight" else "Yes, 12 noon", c.tile, c.text) { d.dismiss(); onResult(m) }, 10, 62)
         d.show()
     }
 
     private fun pickTime(title: String, initial: Int, onPicked: (Int) -> Unit) {
-        val d = TimePickerDialog(this, { _, h, m -> onPicked(h * 60 + m) }, initial / 60, initial % 60, false)
+        val theme = if (c.dark) android.R.style.Theme_Material_Dialog else android.R.style.Theme_Material_Light_Dialog
+        val d = TimePickerDialog(this, theme, { _, h, m -> onPicked(h * 60 + m) }, initial / 60, initial % 60, false)
         d.setTitle(title)
         d.show()
     }
 
     private fun askNumber(title: String, initial: Int, onNumber: (Int) -> Unit) {
+        val v = column(24)
+        v.add(label(title, 24f, c.text, true))
         val input = EditText(this)
         input.inputType = InputType.TYPE_CLASS_NUMBER
         input.setText(initial.toString())
-        input.textSize = 24f
-        val wrap = column(24)
-        wrap.add(input)
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(wrap)
-            .setPositiveButton("OK") { _, _ ->
-                val n = input.text.toString().toIntOrNull() ?: 0
-                if (n in 1..999) onNumber(n) else toast("Enter a number between 1 and 999")
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        input.textSize = 26f
+        input.typeface = Fonts.bold
+        input.setTextColor(c.text)
+        input.backgroundTintList = ColorStateList.valueOf(c.acc)
+        v.add(input, 12)
+        val d = sheet(v)
+        v.add(btn("OK", c.acc, c.ink, bold = true) {
+            val n = input.text.toString().toIntOrNull() ?: 0
+            if (n in 1..999) { d.dismiss(); onNumber(n) } else toast("Enter a number between 1 and 999")
+        }, 16, 58)
+        v.add(btn("Cancel", c.tile, c.text) { d.dismiss() }, 10, 58)
+        d.show()
     }
 
     // ---------------- Setup ----------------
 
     private fun setupView(): View {
         val col = column(24)
-        col.add(label("Step $setupStep of 3", 18f, C.MUTED), 24)
+        col.add(label("Step $setupStep of 3", 18f, c.muted), 28)
         when (setupStep) {
             1 -> {
-                col.add(label("When do you wake up and go to sleep?", 30f, C.INK, true), 12)
-                col.add(label("Chimes only ring while you're awake. The first one comes 5 minutes after you wake up, the last 5 minutes before you sleep.", 19f, C.MUTED), 12)
-                col.add(timeCard(), 24)
-                col.add(label("You can change these later in Settings.", 17f, C.MUTED), 12)
-                col.add(bigButton("Continue", C.TEAL, C.WHITE, sp = 21f, bold = true) { setupStep = 2; render() }, 32, 64)
+                col.add(label("When do you wake up and go to sleep?", 32f, c.text, true), 12)
+                col.add(label("Chimes only ring while you're awake. The first one comes 5 minutes after you wake up, the last 5 minutes before you sleep.", 19f, c.muted), 12)
+                col.add(timeRows(), 20)
+                col.add(label("You can change these later in Settings.", 17f, c.muted), 12)
+                col.add(btn("Continue", c.acc, c.ink, 21f, bold = true) { setupStep = 2; render() }, 32, 64)
             }
             2 -> {
-                col.add(label("Let Medicinely ring reliably", 30f, C.INK, true), 12)
-                col.add(label("Allow each of these so the phone never blocks a chime.", 19f, C.MUTED), 12)
+                col.add(label("Let Medicinely ring reliably", 32f, c.text, true), 12)
+                col.add(label("Allow each of these so the phone never blocks a chime.", 19f, c.muted), 12)
                 col.add(permissionsBlock(), 20)
-                col.add(bigButton("Continue", C.TEAL, C.WHITE, sp = 21f, bold = true) { setupStep = 3; render() }, 32, 64)
+                col.add(btn("Continue", c.acc, c.ink, 21f, bold = true) { setupStep = 3; render() }, 32, 64)
             }
             else -> {
-                col.add(label("Play a test chime", 30f, C.INK, true), 12)
-                col.add(label("Try it with your phone on silent. You should still hear it.", 19f, C.MUTED), 12)
-                col.add(bigButton("Play test chime", C.WHITE, C.TEAL, C.TEAL, sp = 21f, bold = true) {
+                col.add(label("Play a test chime", 32f, c.text, true), 12)
+                col.add(label("Try it with your phone on silent. You should still hear it.", 19f, c.muted), 12)
+                col.add(btn("Play test chime", c.bg, c.text, 20f, bold = true, stroke = c.line) {
                     Chime.play(this, p.chime, ignoreNap = true)
                 }, 24, 64)
-                col.add(bigButton("I heard it, finish setup", C.TEAL, C.WHITE, sp = 21f, bold = true) {
+                col.add(btn("I heard it, finish setup", c.acc, c.ink, 20f, bold = true) {
                     p.setupDone = true; screen = "home"; render()
                 }, 12, 64)
-                col.add(bigButton("I didn't hear it", C.WHITE, C.INK, C.BORDER) { setupStep = 2; render() }, 12, 60)
-                col.add(label("If you didn't hear it, check the permissions on the previous step and make sure Do Not Disturb allows alarms.", 17f, C.MUTED), 12)
+                col.add(btn("I didn't hear it", c.tile, c.text) { setupStep = 2; render() }, 12, 58)
+                col.add(label("If you didn't hear it, check the permissions on the previous step and make sure Do Not Disturb allows alarms.", 16f, c.muted), 12)
             }
         }
         return col
     }
 
-    private fun settingRow(parent: LinearLayout, key: String, value: String, onClick: () -> Unit) {
+    private fun settingRow(parent: LinearLayout, key: String, value: String, last: Boolean = false, onClick: () -> Unit) {
         val r = row()
-        r.minimumHeight = dp(64)
-        r.add(label(key, 19f, C.INK))
-        val v = label(value, 19f, C.TEAL, true)
-        v.gravity = Gravity.END
-        r.add(v)
+        r.minimumHeight = dp(60)
+        r.add(label(key, 19f, c.text))
+        r.add(label(value, 19f, c.text, true).apply { gravity = Gravity.END })
         r.isClickable = true
         r.setOnClickListener { onClick() }
         parent.add(r)
+        if (!last) parent.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
     }
 
-    private fun timeCard(): View {
-        val c = card(C.WHITE, C.BORDER, 16)
-        settingRow(c, "Wake up", Engine.fmtMin(p.wakeMin)) {
-            pickTime("Wake up", p.wakeMin) { m ->
-                if (m == p.sleepMin) toast("Wake-up and sleep times need to be different")
-                else { p.wakeMin = m; Engine.reschedule(this); render(keepScroll = true) }
+    private fun timeRows(): View {
+        val list = column(0)
+        settingRow(list, "Wake up", Engine.fmtMin(p.wakeMin)) {
+            pickTime("Wake up", p.wakeMin) { raw ->
+                checkNoon(raw, "wake-up time") { m ->
+                    if (m == p.sleepMin) toast("Wake-up and sleep times need to be different")
+                    else { p.wakeMin = m; Engine.reschedule(this); render(keepScroll = true) }
+                }
             }
         }
-        settingRow(c, "Sleep", Engine.fmtMin(p.sleepMin)) {
-            pickTime("Sleep", p.sleepMin) { m ->
-                if (m == p.wakeMin) toast("Wake-up and sleep times need to be different")
-                else { p.sleepMin = m; Engine.reschedule(this); render(keepScroll = true) }
+        settingRow(list, "Sleep", Engine.fmtMin(p.sleepMin), last = true) {
+            pickTime("Sleep", p.sleepMin) { raw ->
+                checkNoon(raw, "sleep time") { m ->
+                    if (m == p.wakeMin) toast("Wake-up and sleep times need to be different")
+                    else { p.sleepMin = m; Engine.reschedule(this); render(keepScroll = true) }
+                }
             }
         }
-        return c
+        return list
     }
 
     private fun openAppSettings() {
@@ -450,12 +516,12 @@ class MainActivity : Activity() {
     }
 
     private fun permRow(title: String, desc: String, ok: Boolean, button: String = "Allow", onClick: () -> Unit): View {
-        val c = card(C.WHITE, C.BORDER, 18)
-        c.add(label(title, 20f, C.INK, true))
-        c.add(label(desc, 17f, C.MUTED), 4)
-        if (ok) c.add(label("Done", 18f, C.TEAL, true), 10)
-        else c.add(bigButton(button, C.TEAL, C.WHITE, bold = true) { onClick() }, 12, 56)
-        return c
+        val k = card(c.tile, 18)
+        k.add(label(title, 20f, c.text, true))
+        k.add(label(desc, 16f, c.muted), 4)
+        if (ok) k.add(label("Done", 18f, c.text, true), 10)
+        else k.add(btn(button, c.acc, c.ink, bold = true) { onClick() }, 12, 54)
+        return k
     }
 
     // ---------------- Settings ----------------
@@ -463,42 +529,54 @@ class MainActivity : Activity() {
     private fun settingsView(): View {
         val col = column(24)
         val head = row()
-        head.add(label("Settings", 30f, C.INK, true))
-        head.add(bigButton("Back", C.WHITE, C.INK, C.BORDER, sp = 17f) { screen = "home"; render() }, 0, 48, 0f)
+        head.add(label("Settings", 30f, c.text, true))
+        head.add(btn("Back", c.tile, c.text, 17f) { screen = "home"; render() }, 0, 48, 0f).apply {
+            minimumWidth = dp(96)
+        }
         col.add(head)
 
-        col.add(timeCard(), 20)
-
-        val c2 = card(C.WHITE, C.BORDER, 16)
-        settingRow(c2, "Reminders run", if (p.courseDays > 0) "${p.courseDays} days" else "Until stopped") { askCourse() }
-        if (Engine.isFixed(p.mode)) {
+        col.add(timeRows(), 16)
+        val more = column(0)
+        more.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
+        val fixed = Engine.isFixed(p.mode)
+        settingRow(more, "Reminders run", if (p.courseDays > 0) "${p.courseDays} days" else "Until stopped", last = !fixed) { askCourse() }
+        if (fixed) {
             val mode = p.mode
-            settingRow(c2, if (mode == Mode.FOURDAY) "Dose times" else "Day and night times",
-                Engine.fixedTimes(mode, p.dayMin, p.nightMin).joinToString(", ") { Engine.fmtMin(it) }) { askFixed(mode) }
-        }
-        col.add(c2, 12)
-
-        col.add(label("Chime", 18f, C.MUTED), 24)
-        for (r in 0..3) {
-            val line = row()
-            for (k in 0..1) {
-                val i = r * 2 + k
-                val name = Chime.names[i]
-                val b = if (p.chime == i) bigButton(name, C.TEAL_TINT, C.TEAL_DARK, C.TEAL, sp = 18f, bold = true) { Chime.play(this, i, true) }
-                        else bigButton(name, C.WHITE, C.INK, C.BORDER, sp = 18f) {
-                            p.chime = i; Chime.play(this, i, true); render(keepScroll = true)
-                        }
-                line.add(b, if (k == 0) 0 else 8, 56)
+            settingRow(more, "Dose times", Engine.fixedTimes(mode, p.dayMin, p.nightMin).joinToString(", ") { Engine.fmtMin(it) }, last = true) {
+                askFixed(mode)
             }
-            col.add(line, 8)
+        }
+        col.add(more)
+
+        col.add(label("App look", 18f, c.muted), 24)
+        val looks = listOf("Day to night", "Always light", "Always dark")
+        col.add(grid(looks.mapIndexed { i, n ->
+            if (p.themeMode == i) btn(n, c.acc, c.ink, 16f, bold = true) {}
+            else btn(n, c.tile, c.text, 16f) { p.themeMode = i; render(keepScroll = true) }
+        }, 3, 58, 8), 10)
+
+        if (p.themeMode == 0) {
+            col.add(label("Night look runs", 18f, c.muted), 22)
+            val sunOn = p.nightSource == 1 && p.hasLoc
+            col.add(choice("7:00 pm to 7:00 am", null, !sunOn) { p.nightSource = 0; render(keepScroll = true) }, 10)
+            val sun = Theme.sunTimes(p, System.currentTimeMillis())
+            val sunSub = if (sunOn && sun != null) "Today: ${Engine.fmt(sun[1])} to ${Engine.fmt(sun[0])}"
+                         else "Uses your approximate location"
+            col.add(choice("Sunset to sunrise", sunSub, sunOn) { if (!sunOn) askLocation() }, 10)
         }
 
-        col.add(label("Chime volume", 18f, C.MUTED), 24)
+        col.add(label("Chime", 18f, c.muted), 24)
+        col.add(grid(Chime.names.mapIndexed { i, name ->
+            if (p.chime == i) btn(name, c.acc, c.ink, 17f, bold = true) { Chime.play(this, i, true) }
+            else btn(name, c.tile, c.text, 17f) { p.chime = i; Chime.play(this, i, true); render(keepScroll = true) }
+        }, 2, 56, 8), 10)
+
+        col.add(label("Chime volume", 18f, c.muted), 24)
         val sb = SeekBar(this)
         sb.max = 90
         sb.progress = p.volume - 10
-        sb.progressTintList = ColorStateList.valueOf(C.TEAL)
-        sb.thumbTintList = ColorStateList.valueOf(C.TEAL)
+        sb.progressTintList = ColorStateList.valueOf(c.acc)
+        sb.thumbTintList = ColorStateList.valueOf(c.acc)
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, value: Int, fromUser: Boolean) {}
             override fun onStartTrackingTouch(s: SeekBar) {}
@@ -509,30 +587,128 @@ class MainActivity : Activity() {
         })
         col.add(sb, 8, 48)
 
-        col.add(bigButton("Play test chime", C.WHITE, C.TEAL, C.TEAL, bold = true) {
-            Chime.play(this, p.chime, true)
-        }, 20, 60)
+        col.add(btn("Play test chime", c.bg, c.text, bold = true, stroke = c.line) { Chime.play(this, p.chime, true) }, 16, 60)
 
-        col.add(label("Permissions", 18f, C.MUTED), 28)
+        col.add(label("Permissions", 18f, c.muted), 28)
         col.add(permissionsBlock(), 8)
 
-        col.add(label("Version ${BuildConfig.VERSION_NAME}", 15f, C.MUTED), 24)
+        col.add(label("Version ${BuildConfig.VERSION_NAME}", 15f, c.muted), 24)
         return col
+    }
+
+    private fun choice(title: String, sub: String?, on: Boolean, onClick: () -> Unit): View {
+        val k = card(if (on) c.acc else c.tile, 16)
+        k.add(label(title, 19f, if (on) c.ink else c.text, on))
+        if (sub != null) k.add(label(sub, 16f, if (on) c.ink else c.muted), 2)
+        k.isClickable = true
+        k.setOnClickListener { onClick() }
+        return k
     }
 
     private fun askCourse() {
         val v = column(24)
-        v.add(label("How long should reminders run?", 24f, C.INK, true))
-        val d = AlertDialog.Builder(this).setView(v).create()
-        v.add(bigButton("Until I stop them", C.WHITE, C.INK, C.BORDER) {
+        v.add(label("How long should reminders run?", 24f, c.text, true))
+        val d = sheet(v)
+        v.add(btn("Until I stop them", c.tile, c.text) {
             d.dismiss(); Engine.setCourse(this, 0); render(keepScroll = true)
         }, 16, 60)
-        v.add(bigButton("A set number of days", C.WHITE, C.INK, C.BORDER) {
+        v.add(btn("A set number of days", c.tile, c.text) {
             d.dismiss()
             askNumber("Number of days, counting today", if (p.courseDays > 0) p.courseDays else 7) { n ->
                 Engine.setCourse(this, n); render(keepScroll = true)
             }
         }, 10, 60)
         d.show()
+    }
+
+    // ---------------- Sunset location (asked only from Settings) ----------------
+
+    private fun askLocation() {
+        val v = column(24)
+        v.add(label("Use your local sunset?", 28f, c.text, true))
+        v.add(label("Medicinely will ask for your approximate location, only to work out sunset and sunrise where you are. It isn't used for anything else.", 18f, c.text), 12)
+        v.add(label("If you'd rather not, the night look runs from 7:00 pm to 7:00 am.", 17f, c.muted), 10)
+        val d = sheet(v)
+        v.add(btn("Yes, use my location", c.acc, c.ink, bold = true) {
+            d.dismiss()
+            if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) findLocation()
+            else requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION), REQ_LOCATION)
+        }, 20, 62)
+        v.add(btn("Keep 7 pm to 7 am", c.tile, c.text) { d.dismiss() }, 10, 62)
+        v.add(label("You can switch back any time in Settings.", 15f, c.muted).apply { gravity = Gravity.CENTER }, 12)
+        d.show()
+    }
+
+    private fun saveLocation(l: Location) {
+        // Rounded to about 1 km: plenty for sunset times.
+        p.lat = ((l.latitude * 100).roundToInt() / 100.0).toFloat()
+        p.lon = ((l.longitude * 100).roundToInt() / 100.0).toFloat()
+        p.hasLoc = true
+    }
+
+    private fun lastKnown(lm: LocationManager): Location? {
+        var best: Location? = null
+        for (prov in listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)) {
+            try {
+                val l = lm.getLastKnownLocation(prov)
+                if (l != null && (best == null || l.time > best.time)) best = l
+            } catch (e: Exception) { }
+        }
+        return best
+    }
+
+    private fun refreshLocationQuietly() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val lm = getSystemService(LocationManager::class.java) ?: return
+        lastKnown(lm)?.let { saveLocation(it) }
+    }
+
+    private fun locationFound(l: Location?) {
+        if (l == null) {
+            toast("Couldn't find your location. The night look stays 7 pm to 7 am.")
+            return
+        }
+        saveLocation(l)
+        p.nightSource = 1
+        val s = Theme.sunTimes(p, System.currentTimeMillis())
+        if (s != null) toast("Night look now runs from sunset (${Engine.fmt(s[1])}) to sunrise (${Engine.fmt(s[0])})")
+        render(keepScroll = true)
+    }
+
+    private fun findLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+        val lm = getSystemService(LocationManager::class.java) ?: return
+        val known = lastKnown(lm)
+        if (known != null) { locationFound(known); return }
+        val prov = when {
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            else -> null
+        }
+        if (prov == null) {
+            toast("Turn on location in your phone's settings, then try again.")
+            return
+        }
+        toast("Finding your location…")
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                lm.getCurrentLocation(prov, null, mainExecutor) { l -> locationFound(l) }
+            } else {
+                @Suppress("DEPRECATION")
+                lm.requestSingleUpdate(prov, object : LocationListener {
+                    override fun onLocationChanged(l: Location) { locationFound(l) }
+                    @Deprecated("Deprecated in Java")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }, Looper.getMainLooper())
+            }
+        } catch (e: Exception) {
+            locationFound(null)
+        }
+    }
+
+    companion object {
+        private const val REQ_LOCATION = 7
     }
 }
