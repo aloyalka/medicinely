@@ -20,7 +20,9 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.MotionEvent
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -38,6 +40,8 @@ class MainActivity : Activity() {
     private var setupStep = 1
     private var updateUrl: String? = null
     private var scroller: ScrollView? = null
+    private var draft: MutableList<Dot> = mutableListOf()
+    private var draftSaved = ""
     private val c: Pal get() = T.c
 
     private val tick = object : Runnable {
@@ -77,6 +81,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             screen == "settings" -> { screen = "home"; render() }
+            screen == "schedule" -> leaveSchedule()
             screen == "setup" && setupStep > 1 -> { setupStep -= 1; render() }
             else -> super.onBackPressed()
         }
@@ -102,6 +107,7 @@ class MainActivity : Activity() {
         val content = when (screen) {
             "setup" -> setupView()
             "settings" -> settingsView()
+            "schedule" -> scheduleView()
             else -> homeView()
         }
         val sv = ScrollView(this)
@@ -187,7 +193,7 @@ class MainActivity : Activity() {
             }
             if (p.lastTakenMs > 0) col.add(label("Last taken at " + Engine.fmtDay(p.lastTakenMs), 17f, c.muted), 10)
             val end = Engine.awakeEnd(p, now)
-            if (p.mode == Mode.INTERVAL && end > 0 && next != null && !next.sleep) {
+            if (p.mode == Mode.INTERVAL && p.sleepDoseOn && end > 0 && next != null && !next.sleep) {
                 col.add(label("Before-sleep dose at " + Engine.fmt(end - Engine.EDGE_MS), 17f, c.muted), 4)
             }
             if (p.courseDays > 0 && p.endMs > 0) col.add(label("Course ends " + Engine.fmtDay(p.endMs), 17f, c.muted), 4)
@@ -207,21 +213,25 @@ class MainActivity : Activity() {
             }
         }
 
-        col.add(label("How often", 18f, c.muted), 26)
-        val opts = listOf(
-            Triple("Every 15 min", Mode.INTERVAL, 15),
-            Triple("Every 30 min", Mode.INTERVAL, 30),
-            Triple("Every hour", Mode.INTERVAL, 60),
-            Triple("Every 3 hours", Mode.INTERVAL, 180),
-            Triple("4 times a day", Mode.FOURDAY, 0),
-            Triple("Day and night", Mode.DAYNIGHT, 0)
-        )
-        val tiles = opts.map { (name, mode, iv) ->
-            val active = p.mode == mode && (mode != Mode.INTERVAL || p.intervalMin == iv)
-            if (active) btn(name, c.acc, c.ink, 18f, bold = true) { if (mode != Mode.INTERVAL) askFixed(mode) }
-            else btn(name, c.tile, c.text, 18f) { choose(mode, iv, name) }
+        col.add(label("Repeat every", 18f, c.muted), 26)
+        val presets = listOf(15 to "15 min", 30 to "30 min", 60 to "1 hour", 180 to "3 hours")
+        val customActive = p.mode == Mode.INTERVAL && presets.none { it.first == p.intervalMin }
+        val tiles = presets.map { (iv, name) ->
+            val active = p.mode == Mode.INTERVAL && p.intervalMin == iv
+            if (active) btn(name, c.acc, c.ink, 18f, bold = true) {}
+            else btn(name, c.tile, c.text, 18f) { choose(iv) }
         }
         col.add(grid(tiles, 2, 64), 10)
+        val customLabel = if (customActive) "Custom · every " + Engine.intervalText(p.intervalMin) else "Custom interval"
+        col.add(iconTile(R.drawable.ic_clock, customLabel,
+            if (customActive) c.acc else c.custom, if (customActive) c.ink else c.text) { askCustom() }, 10, 64)
+
+        val orRow = row()
+        orRow.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
+        orRow.add(label("or", 16f, c.muted).apply { gravity = Gravity.CENTER }, 12, 0, 0f)
+        orRow.add(View(this).apply { setBackgroundColor(c.line) }, 12, 1)
+        col.add(orRow, 20)
+        col.add(scheduleCard(), 20)
 
         if (p.mode != Mode.NONE && !napping && !sleepHours) {
             col.add(btn("Take a nap", c.tile, c.text) { askNap() }, 12, 60)
@@ -253,67 +263,456 @@ class MainActivity : Activity() {
         return col
     }
 
-    private fun choose(mode: Int, iv: Int, name: String) {
-        if (mode != Mode.INTERVAL) { askFixed(mode); return }
+    private fun choose(iv: Int) {
         val now = System.currentTimeMillis()
         val starting = p.mode == Mode.NONE
         val anchor = if (starting) now else p.anchorMs
-        val ev = Engine.intervalDose(p, now, iv, anchor)
+        val ev = Engine.intervalDose(p, now, iv, anchor, sleepOn = true)
         val expected = anchor + iv * Engine.MIN
+        val span = Engine.intervalText(iv)
         val why = when {
             ev.sleep -> "This is the before-sleep reminder"
             abs(ev.time - expected) < 60_000L ->
-                if (starting) "${Engine.span(iv)} from now"
-                else if (anchor == p.lastTakenMs) "${Engine.span(iv)} after your last dose at ${Engine.fmt(anchor)}"
-                else "${Engine.span(iv)} after the last reminder at ${Engine.fmt(anchor)}"
+                if (starting) "$span from now"
+                else if (anchor == p.lastTakenMs) "$span after your last dose at ${Engine.fmt(anchor)}"
+                else "$span after the last reminder at ${Engine.fmt(anchor)}"
             expected < now -> "Your next dose is already due"
             else -> "The first chime after you wake up"
         }
-        val lower = name.lowercase()
+        val name = "every " + (if (iv == 60) "hour" else span)
         confirm(
-            if (starting) "Start $lower?" else "Switch to $lower?",
+            if (starting) "Start $name?" else "Switch to $name?",
             "Next chime", Engine.fmtDay(ev.time), why,
-            if (starting) "Start $lower" else "Switch to $lower",
+            if (starting) "Start" else "Switch",
             if (starting) "Cancel" else "Keep current"
         ) {
-            Engine.start(this, mode, iv)
+            p.sleepDoseOn = true
+            Engine.start(this, Mode.INTERVAL, iv)
             render()
         }
     }
 
-    private fun askFixed(mode: Int) {
-        val four = mode == Mode.FOURDAY
-        pickTime(if (four) "Morning dose" else "Daytime dose", p.dayMin) { day ->
-            pickTime("Night dose", p.nightMin) { rawNight ->
-                checkNoon(rawNight, "night dose") { night ->
-                    val times = Engine.fixedTimes(mode, day, night)
-                    when {
-                        day == night -> toast("The two times need to be different")
-                        four && times.size < 4 ->
-                            toast("Morning and night times need to be different from 2:00 pm and 6:00 pm")
-                        else -> {
-                            val ev = Engine.fixedDose(p, System.currentTimeMillis(), times)
-                            val starting = p.mode == Mode.NONE
-                            val switching = !starting && p.mode != mode
-                            val list = times.map { Engine.fmtMin(it) }
-                            val desc = "Every day at " + list.dropLast(1).joinToString(", ") + " and " + list.last()
-                            val name = if (four) "4 times a day" else "day and night"
-                            confirm(
-                                when { starting -> "Start $name?"; switching -> "Switch to $name?"; else -> "Use these times?" },
-                                "Next chime", Engine.fmtDay(ev.time), desc,
-                                when { starting -> "Start"; switching -> "Switch"; else -> "Save times" },
-                                "Cancel"
-                            ) {
-                                p.dayMin = day
-                                p.nightMin = night
-                                Engine.start(this, mode, 0)
-                                render()
-                            }
+    // ---------------- Custom interval ----------------
+
+    private fun View.holdRepeat(action: () -> Unit) {
+        setOnClickListener { action() } // screen readers
+        var r: Runnable? = null
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    action()
+                    val run = object : Runnable {
+                        override fun run() {
+                            if (!v.isEnabled || !v.isPressed) return
+                            action()
+                            handler.postDelayed(this, 70L)
                         }
                     }
+                    r = run
+                    handler.postDelayed(run, 450L)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    r?.let { handler.removeCallbacks(it) }
+                    r = null
+                }
+            }
+            true
+        }
+    }
+
+    private fun numberSheet(title: String, initial: Int, range: IntRange, onNumber: (Int) -> Unit) {
+        val v = column(24)
+        v.add(label(title, 24f, c.text, true))
+        val input = EditText(this)
+        input.inputType = InputType.TYPE_CLASS_NUMBER
+        input.setText(initial.toString())
+        input.setSelection(input.text.length)
+        input.textSize = 28f
+        input.typeface = Fonts.bold
+        input.setTextColor(c.text)
+        input.backgroundTintList = ColorStateList.valueOf(c.acc)
+        v.add(input, 12)
+        val d = sheet(v)
+        v.add(btn("OK", c.acc, c.ink, bold = true) {
+            val n = input.text.toString().toIntOrNull()
+            if (n != null && n in range) { d.dismiss(); onNumber(n) }
+            else toast("Enter a number from ${range.first} to ${range.last}")
+        }, 16, 58)
+        v.add(btn("Cancel", c.tile, c.text) { d.dismiss() }, 10, 58)
+        d.show()
+    }
+
+    private fun askCustom() {
+        val now = System.currentTimeMillis()
+        val running = p.mode == Mode.INTERVAL
+        val startTotal = if (running) p.intervalMin else 60
+        var h = startTotal / 60
+        var m = startTotal % 60
+        var sleepOn = if (running) p.sleepDoseOn else startTotal <= 360
+        var sleepTouched = running
+        var note = false
+
+        val v = column(24)
+        val head = row()
+        head.add(label("Custom interval", 26f, c.text, true))
+        val readout = label("", 30f, c.text, true)
+
+        fun stepCard(title: String, rangeText: String): Triple<LinearLayout, android.widget.TextView, Pair<View, View>> {
+            val k = card(c.bg, 14, stroke = c.line)
+            k.add(label(title, 17f, c.muted).apply { gravity = Gravity.CENTER })
+            val num = label("", 52f, c.text, true).apply {
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }
+            k.add(num, 4, 66)
+            val r = row()
+            r.gravity = Gravity.CENTER
+            val minus = btn("−", c.tile, c.text, 28f, bold = true) {}
+            val plus = btn("+", c.tile, c.text, 28f, bold = true) {}
+            minus.contentDescription = "Fewer " + title.lowercase()
+            plus.contentDescription = "More " + title.lowercase()
+            r.addView(minus, LinearLayout.LayoutParams(dp(56), dp(56)))
+            r.addView(plus, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(12) })
+            k.add(r, 8)
+            k.add(label(rangeText, 14f, c.muted).apply { gravity = Gravity.CENTER }, 8)
+            return Triple(k, num, minus to plus)
+        }
+        val (hCard, hNum, hBtns) = stepCard("Hours", "0 to 24")
+        val (mCard, mNum, mBtns) = stepCard("Minutes", "0 to 59")
+        val steppers = row()
+        steppers.gravity = Gravity.TOP
+        steppers.add(hCard)
+        steppers.add(mCard, 10)
+
+        val track = LinearLayout(this)
+        track.orientation = LinearLayout.HORIZONTAL
+        track.background = ShapeBg(ShapeBg.SQUIRCLE, c.tile, maxCorner = dpf(7))
+        val fillBar = View(this).apply { background = ShapeBg(ShapeBg.SQUIRCLE, c.acc, maxCorner = dpf(7)) }
+        val rest = View(this)
+        track.addView(fillBar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        track.addView(rest, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        val ticks = row()
+        listOf("0", "6 hr", "12 hr", "18 hr", "24 hr max").forEachIndexed { i, t ->
+            ticks.add(label(t, 14f, c.muted).apply {
+                gravity = when (i) { 0 -> Gravity.START; 4 -> Gravity.END; else -> Gravity.CENTER }
+            })
+        }
+
+        val noteCard = card(c.warnBg, 14)
+        noteCard.add(label("24 hours is the longest interval, so minutes went back to 0.", 17f, c.warnText))
+
+        val quick = listOf(20, 45, 120, 360, 480, 720)
+        val preview = card(c.tile, 16)
+        val pv1 = label("", 17f, c.text, true)
+        val pv2 = label("", 16f, c.muted)
+        preview.add(pv1)
+        preview.add(pv2, 4)
+
+        val toggleRow = row()
+        val sw = android.widget.Switch(this)
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        sw.thumbTintList = ColorStateList(states, intArrayOf(c.ink, c.muted))
+        sw.trackTintList = ColorStateList(states, intArrayOf(c.acc, c.line))
+        toggleRow.add(label("Before-sleep reminder", 18f, c.text))
+        toggleRow.add(sw, 12, 0, 0f)
+        val toggleNote = label("", 15f, c.muted)
+
+        val start = btn("", c.acc, c.ink, 19f, bold = true) {}
+
+        var update: () -> Unit = {}
+        val d = sheet(ScrollView(this).apply { addView(v) })
+
+        update = {
+            val tot = h * 60 + m
+            readout.text = if (tot == 0) "Choose an interval" else "Every " + Engine.intervalText(tot)
+            hNum.text = h.toString()
+            mNum.text = String.format(Locale.ENGLISH, "%02d", m)
+            mNum.setTextColor(if (h == 24) c.muted else c.text)
+            fun state(view: View, on: Boolean) { view.isEnabled = on; view.alpha = if (on) 1f else 0.35f }
+            state(hBtns.first, h > 0)
+            state(hBtns.second, h < 24)
+            state(mBtns.first, h < 24 && (m > 0 || h > 0))
+            state(mBtns.second, h < 24)
+            (fillBar.layoutParams as LinearLayout.LayoutParams).weight = tot.coerceAtLeast(1).toFloat()
+            (rest.layoutParams as LinearLayout.LayoutParams).weight = (1440 - tot).coerceAtLeast(0).toFloat() + 0.001f
+            track.requestLayout()
+            noteCard.visibility = if (note) View.VISIBLE else View.GONE
+            if (!sleepTouched) sleepOn = tot <= 360
+            sw.setOnCheckedChangeListener(null)
+            sw.isChecked = sleepOn
+            sw.setOnCheckedChangeListener { _, on -> sleepOn = on; sleepTouched = true; update() }
+            toggleNote.text = if (sleepOn) "Adds a chime 5 minutes before bedtime." else "No extra chime at bedtime."
+            if (tot < 5) {
+                pv1.text = "Choose at least 5 minutes"
+                pv2.text = "Use the buttons, tap a number to type it, or pick one below."
+                start.alpha = 0.45f
+                start.text = "Choose an interval"
+            } else {
+                val anchor = if (p.mode == Mode.NONE) now else p.anchorMs
+                val e1 = Engine.intervalDose(p, now, tot, anchor, sleepOn)
+                val e2 = Engine.intervalDose(p, e1.time, tot, e1.time, sleepOn)
+                fun t(e: Engine.Event) = Engine.fmtDay(e.time) + if (e.sleep) " (before sleep)" else ""
+                pv1.text = "First chime ${t(e1)}, then ${t(e2)}"
+                var awake = (p.sleepMin - p.wakeMin + 1440) % 1440
+                if (awake == 0) awake = 1440
+                pv2.text = if (tot > awake) "That's longer than your waking day (${Engine.intervalText(awake)}), so you'll get about one chime a day."
+                           else "About ${awake / tot} a day while you're awake" + if (sleepOn) ", plus the before-sleep reminder." else "."
+                start.alpha = 1f
+                start.text = (if (running) "Switch to every " else "Start every ") + Engine.intervalText(tot)
+            }
+        }
+
+        hBtns.first.holdRepeat { if (h > 0) { h--; note = false; update() } }
+        hBtns.second.holdRepeat { if (h < 24) { h++; if (h == 24 && m > 0) { m = 0; note = true }; update() } }
+        mBtns.first.holdRepeat {
+            if (h < 24) {
+                if (m > 0) m-- else if (h > 0) { h--; m = 59 }
+                note = false; update()
+            }
+        }
+        mBtns.second.holdRepeat {
+            if (h < 24) {
+                if (m < 59) m++ else { m = 0; h++ }
+                note = false; update()
+            }
+        }
+        hNum.setOnClickListener {
+            numberSheet("Hours (0 to 24)", h, 0..24) { n ->
+                h = n
+                note = false
+                if (h == 24 && m > 0) { m = 0; note = true }
+                update()
+            }
+        }
+        mNum.setOnClickListener {
+            if (h == 24) { note = true; update(); return@setOnClickListener }
+            numberSheet("Minutes (0 to 59)", m, 0..59) { n -> m = n; note = false; update() }
+        }
+
+        head.add(btn("Cancel", c.tile, c.text, 16f) { d.dismiss() }, 12, 44, 0f).apply { minimumWidth = dp(96) }
+        v.add(head)
+        v.add(readout, 10)
+        v.add(steppers, 14)
+        v.add(track, 16, 14)
+        v.add(ticks, 6)
+        v.add(noteCard, 12)
+        v.add(label("Quick picks", 16f, c.muted), 16)
+        v.add(grid(quick.map { q -> btn(Engine.intervalText(q), c.tile, c.text, 16f) { h = q / 60; m = q % 60; note = false; update() } }, 3, 48, 8), 8)
+        v.add(preview, 16)
+        v.add(toggleRow, 14, 44)
+        v.add(toggleNote, 2)
+        start.setOnClickListener {
+            val tot = h * 60 + m
+            if (tot < 5) { toast("Choose at least 5 minutes"); return@setOnClickListener }
+            p.sleepDoseOn = sleepOn
+            Engine.start(this, Mode.INTERVAL, tot)
+            d.dismiss()
+            render()
+        }
+        v.add(start, 16, 62)
+        update()
+        d.show()
+    }
+
+    // ---------------- Daily schedule ----------------
+
+    private fun scheduleCard(): View {
+        val active = p.mode == Mode.SCHEDULE
+        val list = p.schedule()
+        val fill = if (active) c.acc else c.bg
+        val fg = if (active) c.ink else c.text
+        val k = column(18)
+        k.background = ShapeBg(ShapeBg.SQUIRCLE, fill, if (active) 0 else c.line, if (active) 0f else dpf(2), dpf(28))
+        k.foreground = ripple(ShapeBg.SQUIRCLE, c.dark, dpf(28))
+        k.isClickable = true
+        k.isFocusable = true
+        k.setOnClickListener { openSchedule() }
+        val title = if (active) "Daily schedule · " + (if (list.size == 1) "1 time" else "${list.size} times") else "Set daily schedule"
+        val head = row()
+        head.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_calendar)
+            imageTintList = ColorStateList.valueOf(fg)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(22), dp(22)))
+        head.add(label(title, 19f, fg, true), 10)
+        k.add(head)
+        val sub = if (active) {
+            val times = list.map { Engine.fmtMin(it.first) }
+            if (times.size <= 4) times.joinToString(", ") else times.take(3).joinToString(", ") + " and ${times.size - 3} more"
+        } else "Twice a day, 4 times a day, or your own times"
+        k.add(label(sub, 16f, if (active) c.ink else c.muted), 6)
+        k.add(DayStripView(this, p.wakeMin, p.sleepMin, if (active) list.map { it.first } else emptyList(), c.dark), 12, 22)
+        return k
+    }
+
+    private fun draftKey(list: List<Dot>) = list.sortedBy { it.m }.joinToString("|") { "${it.m}:${it.name.trim()}" }
+
+    private fun openSchedule() {
+        draft = p.schedule().map { Dot(it.first, it.second) }.toMutableList()
+        draftSaved = draftKey(draft)
+        if (draft.isEmpty()) showTemplates() else { screen = "schedule"; render() }
+    }
+
+    private fun showTemplates() {
+        val v = column(24)
+        val head = row()
+        head.add(label("Set daily schedule", 26f, c.text, true))
+        v.add(head)
+        v.add(label("Pick a starting point. You can move, add or remove times on the next screen.", 17f, c.muted), 8)
+        val d = sheet(ScrollView(this).apply { addView(v) })
+        head.add(btn("Cancel", c.tile, c.text, 16f) { d.dismiss() }, 12, 44, 0f).apply { minimumWidth = dp(96) }
+        val templates = listOf(
+            Triple("Twice a day", "${Engine.fmtMin(p.dayMin)} and ${Engine.fmtMin(p.nightMin)}", listOf(p.dayMin, p.nightMin)),
+            Triple("4 times a day", "${Engine.fmtMin(p.dayMin)}, 2:00 pm, 6:00 pm and ${Engine.fmtMin(p.nightMin)}", listOf(p.dayMin, 14 * 60, 18 * 60, p.nightMin)),
+            Triple("Start blank", "Place your own times on the day scale", emptyList())
+        )
+        for ((title, sub, mins) in templates) {
+            val k = card(c.tile, 18)
+            k.add(label(title, 19f, c.text, true))
+            k.add(label(sub, 16f, c.muted), 4)
+            k.add(DayStripView(this, p.wakeMin, p.sleepMin, mins, c.dark), 12, 22)
+            k.foreground = ripple(ShapeBg.SQUIRCLE, c.dark, dpf(30))
+            k.isClickable = true
+            k.setOnClickListener {
+                draft = mins.distinct().map { Dot(it, "") }.toMutableList()
+                draftSaved = ""
+                d.dismiss()
+                screen = "schedule"
+                render()
+            }
+            v.add(k, 12)
+        }
+        d.show()
+    }
+
+    private fun scheduleView(): View {
+        val col = column(24)
+        val head = row()
+        head.addView(btn("Back", c.tile, c.text, 17f) { leaveSchedule() }, LinearLayout.LayoutParams(dp(92), dp(48)))
+        head.add(label("Daily schedule", 24f, c.text, true).apply { gravity = Gravity.CENTER })
+        head.addView(View(this), LinearLayout.LayoutParams(dp(92), dp(48)))
+        col.add(head)
+        col.add(label("Tap the scale to add a reminder. Drag a dot to move it, or tap it to name or remove it.", 16f, c.muted).apply { gravity = Gravity.CENTER }, 12)
+        col.add(DayScaleView(this, p.wakeMin, p.sleepMin, draft, c, { render(keepScroll = true) }, { dot -> editDot(dot) }), 12)
+        col.add(btn("Add a time", c.bg, c.text, 18f, bold = true, stroke = c.line) {
+            pickTime("Add a time", 12 * 60) { m ->
+                val nd = Dot(m, "")
+                draft.add(nd)
+                Sched.settle(draft, nd)
+                render(keepScroll = true)
+            }
+        }, 16, 56)
+
+        val night = draft.filter { Sched.isNight(it.m, p.wakeMin, p.sleepMin) }.sortedBy { it.m }
+        if (night.isNotEmpty()) {
+            val np = Pals.NIGHT
+            val k = card(Sched.nightBand(c.dark), 18)
+            val t = if (night.size == 1) "Your ${Engine.fmtMin(night[0].m)} reminder is in sleep hours" else "${night.size} reminders are in sleep hours"
+            k.add(label(t, 18f, np.text, true))
+            k.add(label("Anything during sleep hours comes as a silent notification, with no chime. To change your sleep hours, tap below.", 16f, np.muted), 6)
+            k.add(btn("Change sleep hours", np.acc, np.ink, 17f, bold = true, dark = true) { sleepHoursSheet() }, 14, 54)
+            col.add(k, 16)
+        }
+
+        val n = draft.size
+        if (n == 0) col.add(btn("Add at least one time to save", c.tile, c.muted, 17f) { toast("Tap the scale, or use Add a time") }, 16, 62)
+        else col.add(btn(if (n == 1) "Save 1 reminder" else "Save $n reminders", c.acc, c.ink, 19f, bold = true) { saveSchedule() }, 16, 62)
+        return col
+    }
+
+    private fun saveSchedule() {
+        p.setSchedule(draft.map { it.m to it.name.trim() })
+        draftSaved = draftKey(draft)
+        if (p.mode != Mode.SCHEDULE) Engine.start(this, Mode.SCHEDULE, 0) else Engine.reschedule(this)
+        toast("Daily schedule saved")
+        screen = "home"
+        render()
+    }
+
+    private fun leaveSchedule() {
+        if (draftKey(draft) == draftSaved) { screen = "home"; render(); return }
+        val v = column(24)
+        v.add(label("Discard your changes?", 26f, c.text, true))
+        v.add(label("The schedule stays as it was before you opened it.", 17f, c.muted), 8)
+        val d = sheet(v)
+        v.add(btn("Discard changes", c.red, c.bg, bold = true) { d.dismiss(); screen = "home"; render() }, 20, 60)
+        v.add(btn("Keep editing", c.tile, c.text) { d.dismiss() }, 10, 60)
+        d.show()
+    }
+
+    private fun editDot(dot: Dot) {
+        val v = column(24)
+        v.add(label("Reminder", 18f, c.muted))
+        val timeLbl = label(Engine.fmtMin(dot.m), 40f, c.text, true).apply { gravity = Gravity.CENTER }
+        val nightLbl = label("In your sleep hours, so it comes as a silent notification.", 16f, c.muted)
+        fun refresh() {
+            timeLbl.text = Engine.fmtMin(dot.m)
+            nightLbl.visibility = if (Sched.isNight(dot.m, p.wakeMin, p.sleepMin)) View.VISIBLE else View.GONE
+        }
+        val r = row()
+        r.addView(btn("−5 min", c.tile, c.text, 16f) { dot.m = (dot.m - 5).coerceAtLeast(0); refresh() }, LinearLayout.LayoutParams(dp(96), dp(56)))
+        r.add(timeLbl)
+        r.addView(btn("+5 min", c.tile, c.text, 16f) { dot.m = (dot.m + 5).coerceAtMost(1435); refresh() }, LinearLayout.LayoutParams(dp(96), dp(56)))
+        v.add(r, 8)
+        v.add(nightLbl, 8)
+        v.add(label("Name (optional)", 17f, c.muted), 16)
+        val input = EditText(this)
+        input.setText(dot.name)
+        input.hint = "After lunch"
+        input.setHintTextColor(c.muted)
+        input.setTextColor(c.text)
+        input.textSize = 19f
+        input.typeface = Fonts.regular
+        input.isSingleLine = true
+        input.background = ShapeBg(ShapeBg.SQUIRCLE, c.bg, c.line, dpf(2), dpf(16))
+        input.setPadding(dp(16), 0, dp(16), 0)
+        v.add(input, 8, 56)
+        v.add(label("Suggestions", 16f, c.muted), 14)
+        val sugg = listOf("With breakfast", "After lunch", "With dinner", "Before bed")
+        v.add(grid(sugg.map { s -> btn(s, c.tile, c.text, 16f) { input.setText(s); input.setSelection(s.length) } }, 2, 48), 8)
+        v.add(label("The name shows on the reminder screen under Medicine Time.", 15f, c.muted), 10)
+        val d = sheet(ScrollView(this).apply { addView(v) })
+        v.add(btn("Done", c.acc, c.ink, 19f, bold = true) {
+            dot.name = input.text.toString().trim()
+            Sched.settle(draft, dot)
+            d.dismiss()
+        }, 16, 60)
+        v.add(btn("Remove this reminder", c.bg, c.red, 17f) {
+            draft.remove(dot)
+            d.dismiss()
+        }, 8, 50)
+        d.setOnDismissListener { render(keepScroll = true) }
+        refresh()
+        d.show()
+    }
+
+    private fun sleepHoursSheet() {
+        val v = column(24)
+        v.add(label("Sleep hours", 26f, c.text, true))
+        v.add(label("Reminders during sleep hours come as silent notifications.", 17f, c.muted), 8)
+        val d = sheet(v)
+        val rows = column(0)
+        settingRow(rows, "Wake up", Engine.fmtMin(p.wakeMin)) {
+            pickTime("Wake up", p.wakeMin) { raw ->
+                checkNoon(raw, "wake-up time") { m ->
+                    if (m == p.sleepMin) toast("Wake-up and sleep times need to be different")
+                    else { p.wakeMin = m; Engine.reschedule(this); d.dismiss(); render(keepScroll = true) }
                 }
             }
         }
+        settingRow(rows, "Sleep", Engine.fmtMin(p.sleepMin), last = true) {
+            pickTime("Sleep", p.sleepMin) { raw ->
+                checkNoon(raw, "sleep time") { m ->
+                    if (m == p.wakeMin) toast("Wake-up and sleep times need to be different")
+                    else { p.sleepMin = m; Engine.reschedule(this); d.dismiss(); render(keepScroll = true) }
+                }
+            }
+        }
+        v.add(rows, 12)
+        v.add(btn("Done", c.tile, c.text) { d.dismiss() }, 16, 56)
+        d.show()
     }
 
     private fun askNap() {
@@ -538,13 +937,11 @@ class MainActivity : Activity() {
         col.add(timeRows(), 16)
         val more = column(0)
         more.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
-        val fixed = Engine.isFixed(p.mode)
-        settingRow(more, "Reminders run", if (p.courseDays > 0) "${p.courseDays} days" else "Until stopped", last = !fixed) { askCourse() }
-        if (fixed) {
-            val mode = p.mode
-            settingRow(more, "Dose times", Engine.fixedTimes(mode, p.dayMin, p.nightMin).joinToString(", ") { Engine.fmtMin(it) }, last = true) {
-                askFixed(mode)
-            }
+        val sched = p.mode == Mode.SCHEDULE
+        settingRow(more, "Reminders run", if (p.courseDays > 0) "${p.courseDays} days" else "Until stopped", last = !sched) { askCourse() }
+        if (sched) {
+            val n = p.schedule().size
+            settingRow(more, "Daily schedule", if (n == 1) "1 time" else "$n times", last = true) { openSchedule() }
         }
         col.add(more)
 

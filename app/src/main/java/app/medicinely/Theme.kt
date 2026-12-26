@@ -10,7 +10,9 @@ import kotlin.math.sin
 /** One colour set. */
 class Pal(
     val bg: Int, val text: Int, val muted: Int, val tile: Int, val line: Int,
-    val acc: Int, val ink: Int, val red: Int, val warnBg: Int, val warnText: Int, val dark: Boolean
+    val acc: Int, val ink: Int, val red: Int, val warnBg: Int, val warnText: Int, val dark: Boolean,
+    /** Slightly deeper tile for the Custom interval button. */
+    val custom: Int
 )
 
 object Pals {
@@ -19,21 +21,24 @@ object Pals {
         bg = 0xFFFBF5EE.toInt(), text = 0xFF3A2A1E.toInt(), muted = 0xFF7A6553.toInt(),
         tile = 0xFFF3E2CF.toInt(), line = 0xFFE6CDB2.toInt(), acc = 0xFFE9A66B.toInt(),
         ink = 0xFF5C300E.toInt(), red = 0xFFA1302A.toInt(),
-        warnBg = 0xFFF8DCCB.toInt(), warnText = 0xFF8A2A12.toInt(), dark = false
+        warnBg = 0xFFF8DCCB.toInt(), warnText = 0xFF8A2A12.toInt(), dark = false,
+        custom = 0xFFE8CBAB.toInt()
     )
     /** Mauve, after dark. */
     val NIGHT = Pal(
         bg = 0xFF2B2230.toInt(), text = 0xFFF3E9F1.toInt(), muted = 0xFFC7B6C4.toInt(),
         tile = 0xFF3A2F40.toInt(), line = 0xFF4C3F53.toInt(), acc = 0xFFB48AAE.toInt(),
         ink = 0xFF2B2230.toInt(), red = 0xFFF0A8A0.toInt(),
-        warnBg = 0xFF4A2E35.toInt(), warnText = 0xFFF6C3B8.toInt(), dark = true
+        warnBg = 0xFF4A2E35.toInt(), warnText = 0xFFF6C3B8.toInt(), dark = true,
+        custom = 0xFF4C3F53.toInt()
     )
     /** Deep plum, only for the before-sleep reminder. */
     val SLEEP = Pal(
         bg = 0xFF1E1724.toInt(), text = 0xFFF3E9F1.toInt(), muted = 0xFFC7B6C4.toInt(),
         tile = 0xFF3A2F40.toInt(), line = 0xFF4C3F53.toInt(), acc = 0xFFE3C4DD.toInt(),
         ink = 0xFF1E1724.toInt(), red = 0xFFF0A8A0.toInt(),
-        warnBg = 0xFF4A2E35.toInt(), warnText = 0xFFF6C3B8.toInt(), dark = true
+        warnBg = 0xFF4A2E35.toInt(), warnText = 0xFFF6C3B8.toInt(), dark = true,
+        custom = 0xFF4C3F53.toInt()
     )
 }
 

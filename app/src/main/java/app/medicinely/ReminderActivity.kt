@@ -52,7 +52,8 @@ class ReminderActivity : Activity() {
             root.add(pill, 14)
             root.add(centered("Last reminder until " + Engine.fmtMin(p.wakeMin + 5), 17f, c.muted), 8)
         } else {
-            root.add(centered(Engine.modeName(p), 19f, c.muted), 6)
+            if (p.currentName.isNotEmpty()) root.add(centered(p.currentName, 22f, c.text, true), 6)
+            root.add(centered(Engine.modeName(p), 18f, c.muted), 6)
             if (movedTo > 0) {
                 val b = card(c.tile, 14)
                 b.add(centered("Bedtime moved to " + Engine.fmt(movedTo) + " tonight", 18f, c.text, true))

@@ -95,15 +95,10 @@ object Engine {
     }
 
     fun modeName(p: Prefs): String = when (p.mode) {
-        Mode.INTERVAL -> when (p.intervalMin) {
-            15 -> "Every 15 min"
-            30 -> "Every 30 min"
-            60 -> "Every hour"
-            180 -> "Every 3 hours"
-            else -> "Every ${p.intervalMin} min"
-        }
+        Mode.INTERVAL -> "Every " + (if (p.intervalMin == 60) "hour" else intervalText(p.intervalMin))
         Mode.DAYNIGHT -> "Day and night"
         Mode.FOURDAY -> "4 times a day"
+        Mode.SCHEDULE -> "Daily schedule"
         else -> ""
     }
 
@@ -133,18 +128,23 @@ object Engine {
         }
     }
 
-    fun span(interval: Int): String = when (interval) {
-        15 -> "15 minutes"
-        30 -> "30 minutes"
-        60 -> "1 hour"
-        180 -> "3 hours"
-        else -> "$interval minutes"
+    fun span(interval: Int): String = intervalText(interval)
+
+    /** 18 -> "18 min", 60 -> "1 hour", 270 -> "4 hr 30 min" */
+    fun intervalText(m: Int): String {
+        val h = m / 60
+        val mm = m % 60
+        return when {
+            h == 0 -> "$mm min"
+            mm == 0 -> if (h == 1) "1 hour" else "$h hours"
+            else -> "$h hr $mm min"
+        }
     }
 
     // ---------- the schedule ----------
 
     /** Next repeating dose: one interval after [anchor], kept inside waking hours, plus the before-sleep dose. */
-    fun intervalDose(p: Prefs, now: Long, interval: Int, anchor: Long): Event {
+    fun intervalDose(p: Prefs, now: Long, interval: Int, anchor: Long, sleepOn: Boolean = p.sleepDoseOn): Event {
         val earliest = now + 5_000L
         var c = maxOf(anchor + interval * MIN, earliest)
         val today = dayStart(now)
@@ -154,9 +154,13 @@ object Engine {
             val last = w[1] - EDGE_MS
             if (last < earliest) continue
             val sleepDone = p.lastSleepDoseMs >= first
-            if (c >= last - EDGE_MS) {
-                // The regular dose would land at or after bedtime: the before-sleep dose comes first.
-                if (!sleepDone) return Event(maxOf(last, earliest), TYPE_DOSE, true)
+            if (sleepOn) {
+                if (c >= last - EDGE_MS) {
+                    // The regular dose would land at or after bedtime: the before-sleep dose comes first.
+                    if (!sleepDone) return Event(maxOf(last, earliest), TYPE_DOSE, true)
+                    continue
+                }
+            } else if (c > last) {
                 continue
             }
             if (c < first) c = first
@@ -173,7 +177,26 @@ object Engine {
         if (mode == Mode.FOURDAY) intArrayOf(dayMin, AFTERNOON_MIN, EVENING_MIN, nightMin).distinct().sorted().toIntArray()
         else intArrayOf(dayMin, nightMin)
 
-    fun isFixed(mode: Int): Boolean = mode == Mode.DAYNIGHT || mode == Mode.FOURDAY
+    fun isFixed(mode: Int): Boolean = mode == Mode.DAYNIGHT || mode == Mode.FOURDAY || mode == Mode.SCHEDULE
+
+    /** The daily clock times for any fixed-time mode. */
+    fun timesFor(p: Prefs): IntArray =
+        if (p.mode == Mode.SCHEDULE) p.schedule().map { it.first }.distinct().sorted().toIntArray()
+        else fixedTimes(p.mode, p.dayMin, p.nightMin)
+
+    /** Day and night, and 4 times a day, are now starting points of the daily schedule. */
+    fun migrate(p: Prefs) {
+        if (p.mode == Mode.DAYNIGHT || p.mode == Mode.FOURDAY) {
+            p.setSchedule(fixedTimes(p.mode, p.dayMin, p.nightMin).map { it to "" })
+            p.mode = Mode.SCHEDULE
+        }
+    }
+
+    fun minuteOfDay(t: Long): Int {
+        val c = Calendar.getInstance()
+        c.timeInMillis = t
+        return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+    }
 
     /** Next of the two fixed daily times. */
     fun dayNightDose(p: Prefs, now: Long, dayMin: Int, nightMin: Int): Event =
@@ -183,10 +206,11 @@ object Engine {
     fun fixedDose(p: Prefs, now: Long, times: IntArray): Event {
         val today = dayStart(now)
         var best = Long.MAX_VALUE
+        val morning = if (p.mode == Mode.SCHEDULE) (times.firstOrNull { it >= p.wakeMin } ?: times.firstOrNull() ?: -1) else p.dayMin
         for (d in 0..1) for (m in times) {
             var t = at(today, m, d)
             // Up early: the morning dose moves to 5 minutes after "I'm up".
-            if (p.earlyStart > 0 && m == p.dayMin && dayStart(t) == dayStart(p.earlyOrigStart)) t = p.earlyStart + EDGE_MS
+            if (p.earlyStart > 0 && m == morning && dayStart(t) == dayStart(p.earlyOrigStart)) t = p.earlyStart + EDGE_MS
             if (t > now + 1_000L && t > p.lastFireMs + 1_000L && t < best) best = t
         }
         return Event(best, TYPE_DOSE, false)
@@ -197,7 +221,11 @@ object Engine {
         if (p.mode == Mode.NONE) return null
         if (p.delayUntilMs > 0) return Event(maxOf(p.delayUntilMs, now + 1_000L), TYPE_DOSE, p.currentIsSleep)
         val d = if (p.mode == Mode.INTERVAL) intervalDose(p, now, p.intervalMin, p.anchorMs)
-                else fixedDose(p, now, fixedTimes(p.mode, p.dayMin, p.nightMin))
+                else {
+                    val times = timesFor(p)
+                    if (times.isEmpty()) return null
+                    fixedDose(p, now, times)
+                }
         return if (p.endMs == 0L || d.time <= p.endMs) d else null
     }
 
@@ -223,6 +251,7 @@ object Engine {
     /** Works out the next event and sets exactly one alarm for it. Safe to call any time. */
     fun reschedule(ctx: Context) {
         val p = Prefs(ctx)
+        migrate(p)
         val now = System.currentTimeMillis()
         val am = ctx.getSystemService(AlarmManager::class.java)
         val pi = firePending(ctx)
@@ -269,13 +298,18 @@ object Engine {
                     p.missedAtMs = p.pendingDueMs
                 }
                 p.pendingDueMs = now
+                p.currentName = if (p.mode == Mode.SCHEDULE) {
+                    val m = minuteOfDay(p.nextAt)
+                    p.schedule().firstOrNull { it.first == m }?.second ?: ""
+                } else ""
                 p.currentIsSleep = p.nextSleep
                 p.anchorMs = now
                 p.lastFireMs = p.nextAt
                 if (p.nextSleep) p.lastSleepDoseMs = now
             }
             p.delayUntilMs = 0L
-            p.nudgeAtMs = now + NUDGE_MS
+            // A daily-schedule dose during sleep hours is a silent notification, with no nudge.
+            p.nudgeAtMs = if (p.mode == Mode.SCHEDULE && inSleepHours(p, now)) 0L else now + NUDGE_MS
             alert = true
         } else {
             p.nudgeAtMs = 0L
@@ -287,8 +321,9 @@ object Engine {
         reschedule(ctx)
         if (!alert) return false
         val napping = p.napUntilMs > now
-        Alerts.show(ctx, nudge, napping)
-        return !napping
+        val silent = napping || (p.mode == Mode.SCHEDULE && inSleepHours(p, now))
+        Alerts.show(ctx, nudge, silent, napping)
+        return !silent
     }
 
     // ---------- actions ----------

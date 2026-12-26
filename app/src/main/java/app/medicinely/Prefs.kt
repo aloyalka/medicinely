@@ -9,6 +9,7 @@ object Mode {
     const val INTERVAL = 1
     const val DAYNIGHT = 2
     const val FOURDAY = 3
+    const val SCHEDULE = 4
 }
 
 /** Everything Medicinely remembers, stored on the phone. */
@@ -54,6 +55,32 @@ class Prefs(ctx: Context) {
     var volume: Int
         get() = gi("volume", 70)
         set(v) = si("volume", v)
+
+    /** Whether repeating reminders add a before-sleep dose. */
+    var sleepDoseOn: Boolean
+        get() = p.getBoolean("sleepDoseOn", true)
+        set(v) { p.edit().putBoolean("sleepDoseOn", v).commit() }
+    /** Name of the dose that is ringing now (daily schedule only). */
+    var currentName: String
+        get() = p.getString("currentName", "") ?: ""
+        set(v) { p.edit().putString("currentName", v).commit() }
+
+    /** The daily schedule: minutes after midnight, with an optional name. */
+    fun schedule(): MutableList<Pair<Int, String>> {
+        val arr = JSONArray(p.getString("schedule", "[]"))
+        val out = ArrayList<Pair<Int, String>>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            out.add(o.getInt("m") to o.optString("n", ""))
+        }
+        return out.sortedBy { it.first }.toMutableList()
+    }
+
+    fun setSchedule(list: List<Pair<Int, String>>) {
+        val arr = JSONArray()
+        for ((m, n) in list.sortedBy { it.first }) arr.put(JSONObject().put("m", m).put("n", n))
+        p.edit().putString("schedule", arr.toString()).commit()
+    }
 
     /** 0 = day to night, 1 = always light, 2 = always dark */
     var themeMode: Int

@@ -131,7 +131,7 @@ class ShapeBg(
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 fun Context.dpf(v: Int): Float = v * resources.displayMetrics.density
 
-private fun Context.ripple(kind: Int, dark: Boolean, maxCorner: Float): Drawable =
+internal fun Context.ripple(kind: Int, dark: Boolean, maxCorner: Float): Drawable =
     RippleDrawable(
         ColorStateList.valueOf(if (dark) 0x33FFFFFF else 0x22000000),
         null,
@@ -164,10 +164,40 @@ fun Context.btn(
         stateListAnimator = null
         minHeight = 0
         minimumHeight = 0
-        setPadding(dp(10), 0, dp(10), 0)
+        minWidth = 0
+        minimumWidth = 0
+        includeFontPadding = false
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setPadding(dp(14), 0, dp(14), 0)
         gravity = Gravity.CENTER
         setOnClickListener { onClick() }
     }
+
+/** A squircle button with an icon before its label, both centred together. */
+fun Context.iconTile(
+    res: Int, s: String, fill: Int, fg: Int, sp: Float = 18f, bold: Boolean = true,
+    dark: Boolean = T.c.dark, onClick: () -> Unit
+): LinearLayout = row().apply {
+    gravity = Gravity.CENTER
+    val corner = dpf(26)
+    background = ShapeBg(ShapeBg.SQUIRCLE, fill, maxCorner = corner)
+    foreground = ripple(ShapeBg.SQUIRCLE, dark, corner)
+    isClickable = true
+    isFocusable = true
+    setPadding(dp(16), 0, dp(16), 0)
+    setOnClickListener { onClick() }
+    addView(android.widget.ImageView(context).apply {
+        setImageResource(res)
+        imageTintList = ColorStateList.valueOf(fg)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }, LinearLayout.LayoutParams(dp(22), dp(22)))
+    addView(label(s, sp, fg, bold).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        includeFontPadding = false
+    }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(10) })
+}
 
 /** The four-lobed Taken button. */
 fun Context.blobButton(s: String, fill: Int, fg: Int, dark: Boolean, onClick: () -> Unit): Button =

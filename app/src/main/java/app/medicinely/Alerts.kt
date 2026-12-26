@@ -34,14 +34,15 @@ object Alerts {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-    fun show(ctx: Context, nudge: Boolean, silent: Boolean) {
+    fun show(ctx: Context, nudge: Boolean, silent: Boolean, napping: Boolean = silent) {
         channels(ctx)
         val p = Prefs(ctx)
         val text = when {
             p.currentIsSleep -> "Before-sleep dose"
             p.missedFlag -> "You may have missed a dose"
             nudge -> "Your dose isn't marked taken yet"
-            silent -> "Dose due during your nap"
+            napping -> "Dose due during your nap"
+            silent -> "Dose due during sleep hours"
             else -> "Tap Taken once you've had it"
         }
         val open = PendingIntent.getActivity(
@@ -49,11 +50,12 @@ object Alerts {
             Intent(ctx, ReminderActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val shown = if (p.currentName.isNotEmpty()) p.currentName + " · " + text else text
         val icon = Icon.createWithResource(ctx, R.drawable.ic_stat)
         val b = Notification.Builder(ctx, if (silent) CH_SILENT else CH_REMIND)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("Medicine Time")
-            .setContentText(text)
+            .setContentText(shown)
             .setColor(if (p.currentIsSleep || Theme.isNight(ctx)) Pals.NIGHT.acc else 0xFFC77A3E.toInt())
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -61,9 +63,9 @@ object Alerts {
             .setAutoCancel(false)
             .addAction(Notification.Action.Builder(icon, "Taken", broadcast(ctx, 3, Engine.ACTION_TAKEN)).build())
             .addAction(Notification.Action.Builder(icon, "In 15 min", broadcast(ctx, 4, Engine.ACTION_DELAY, 15)).build())
-        if (silent) {
+        if (napping) {
             b.addAction(Notification.Action.Builder(icon, "I'm awake", broadcast(ctx, 5, Engine.ACTION_AWAKE)).build())
-        } else {
+        } else if (!silent) {
             b.setFullScreenIntent(open, true)
         }
         ctx.getSystemService(NotificationManager::class.java).notify(ID, b.build())
