@@ -169,10 +169,12 @@ class Prefs(ctx: Context) {
         val arr = JSONArray(p.getString("log", "[]"))
         arr.put(JSONObject().put("t", t).put("s", status))
         val trimmed = JSONArray()
-        val start = maxOf(0, arr.length() - 60)
+        val start = maxOf(0, arr.length() - 600)
         for (i in start until arr.length()) trimmed.put(arr.get(i))
         p.edit().putString("log", trimmed.toString()).commit()
     }
+
+    fun allLog(): List<Pair<Long, String>> = logSince(0L)
 
     fun logSince(from: Long): List<Pair<Long, String>> {
         val arr = JSONArray(p.getString("log", "[]"))

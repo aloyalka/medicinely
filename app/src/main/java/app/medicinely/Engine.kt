@@ -20,6 +20,7 @@ object Engine {
     const val ACTION_TAKEN = "app.medicinely.TAKEN"
     const val ACTION_DELAY = "app.medicinely.DELAY"
     const val ACTION_AWAKE = "app.medicinely.AWAKE"
+    const val ACTION_WATCH = "app.medicinely.WATCH"
     const val EXTRA_MIN = "minutes"
 
     class Event(val time: Long, val type: Int, val sleep: Boolean)
@@ -256,11 +257,18 @@ object Engine {
         val am = ctx.getSystemService(AlarmManager::class.java)
         val pi = firePending(ctx)
         am.cancel(pi)
+        val watch = PendingIntent.getBroadcast(
+            ctx, 9, Intent(ctx, AlarmReceiver::class.java).setAction(ACTION_WATCH),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (p.mode == Mode.NONE) am.cancel(watch)
+        else am.setInexactRepeating(AlarmManager.RTC_WAKEUP, now + 3 * 60 * MIN, 3 * 60 * MIN, watch)
         val ev = computeNext(p, now)
         if (ev == null) {
             if (p.mode != Mode.NONE) {
                 p.addLog(now, "Course finished")
                 clear(p)
+                p.courseDays = 0
             }
             p.nextAt = 0L
             return
@@ -356,8 +364,10 @@ object Engine {
         val p = Prefs(ctx)
         val now = System.currentTimeMillis()
         val wasNone = p.mode == Mode.NONE
+        val before = if (wasNone) "" else modeName(p)
         p.mode = mode
         if (interval > 0) p.intervalMin = interval
+        if (!wasNone && modeName(p) != before) p.addLog(now, "Switched: " + modeName(p))
         if (wasNone) {
             p.anchorMs = now
             p.pendingDueMs = 0L
@@ -367,7 +377,7 @@ object Engine {
             p.lastSleepDoseMs = 0L
             p.lastFireMs = 0L
             p.endMs = if (p.courseDays > 0) window(p, dayStart(now), p.courseDays - 1)[1] else 0L
-            p.addLog(now, "Started")
+            p.addLog(now, "Started: " + modeName(p))
         }
         reschedule(ctx)
     }
@@ -384,6 +394,8 @@ object Engine {
     fun stop(ctx: Context) {
         val p = Prefs(ctx)
         clear(p)
+        // A set number of days applies to one run only, so it can't cut a later run short.
+        p.courseDays = 0
         p.addLog(System.currentTimeMillis(), "Stopped")
         Alerts.cancel(ctx)
         reschedule(ctx)

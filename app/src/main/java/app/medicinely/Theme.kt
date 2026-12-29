@@ -54,7 +54,7 @@ object Theme {
         return when (p.themeMode) {
             1 -> false
             2 -> true
-            else -> nightNow(p, System.currentTimeMillis())
+            else -> p.napUntilMs > System.currentTimeMillis() || nightNow(p, System.currentTimeMillis())
         }
     }
 

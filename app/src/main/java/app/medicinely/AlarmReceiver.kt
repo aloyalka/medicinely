@@ -10,6 +10,15 @@ import android.os.PowerManager
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         when (intent.action) {
+            Engine.ACTION_WATCH -> {
+                // Safety check: if a reminder's alarm was dropped by the phone, ring it now; otherwise just re-arm.
+                val p = Prefs(ctx)
+                val now = System.currentTimeMillis()
+                if (p.mode != Mode.NONE && p.nextAt in 1 until now - 60_000L) {
+                    p.nextAt = now
+                    ctx.sendBroadcast(Intent(ctx, AlarmReceiver::class.java).setAction(Engine.ACTION_FIRE))
+                } else Engine.reschedule(ctx)
+            }
             Engine.ACTION_FIRE -> {
                 val pending = goAsync()
                 val wl = ctx.getSystemService(PowerManager::class.java)
