@@ -37,12 +37,23 @@ object Alerts {
     fun show(ctx: Context, nudge: Boolean, silent: Boolean, napping: Boolean = silent) {
         channels(ctx)
         val p = Prefs(ctx)
+        val iv = p.pendingDueMs > 0
+        val sc = p.schedPendingMs > 0
+        val both = iv && sc
+        // A named daily-schedule time uses its name as the title; otherwise "Medicine Time".
+        val title = when {
+            both -> "Two reminders"
+            sc && p.schedName.isNotEmpty() -> p.schedName
+            else -> "Medicine Time"
+        }
         val text = when {
-            p.currentIsSleep -> "Before-sleep dose"
-            p.missedFlag -> "You may have missed a dose"
-            nudge -> "Your dose isn't marked taken yet"
+            both -> Engine.intervalName(p) + " + " + Engine.schedLabel(p.schedName)
             napping -> "Dose due during your nap"
             silent -> "Dose due during sleep hours"
+            iv && p.currentIsSleep -> "Before-sleep dose"
+            (iv && p.missedFlag) || (sc && p.schedMissed) -> "You may have missed a dose"
+            nudge -> "Your dose isn't marked taken yet"
+            sc -> "Daily schedule · " + Engine.fmt(p.schedPendingMs)
             else -> "Tap Taken once you've had it"
         }
         val open = PendingIntent.getActivity(
@@ -50,18 +61,17 @@ object Alerts {
             Intent(ctx, ReminderActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val shown = if (p.currentName.isNotEmpty()) p.currentName + " · " + text else text
         val icon = Icon.createWithResource(ctx, R.drawable.ic_stat)
         val b = Notification.Builder(ctx, if (silent) CH_SILENT else CH_REMIND)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Medicine Time")
-            .setContentText(shown)
-            .setColor(if (p.currentIsSleep || Theme.isNight(ctx)) Pals.NIGHT.acc else 0xFFC77A3E.toInt())
+            .setContentTitle(title)
+            .setContentText(text)
+            .setColor(if ((iv && p.currentIsSleep) || Theme.isNight(ctx)) Pals.NIGHT.acc else 0xFFC77A3E.toInt())
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open)
             .setAutoCancel(false)
-            .addAction(Notification.Action.Builder(icon, "Taken", broadcast(ctx, 3, Engine.ACTION_TAKEN)).build())
+            .addAction(Notification.Action.Builder(icon, if (both) "Taken both" else "Taken", broadcast(ctx, 3, Engine.ACTION_TAKEN)).build())
             .addAction(Notification.Action.Builder(icon, "In 15 min", broadcast(ctx, 4, Engine.ACTION_DELAY, 15)).build())
         if (napping) {
             b.addAction(Notification.Action.Builder(icon, "I'm awake", broadcast(ctx, 5, Engine.ACTION_AWAKE)).build())

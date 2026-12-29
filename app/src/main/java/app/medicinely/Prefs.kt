@@ -56,6 +56,31 @@ class Prefs(ctx: Context) {
         get() = gi("volume", 70)
         set(v) = si("volume", v)
 
+    /** The daily schedule runs on its own switch, so it can run alongside the interval. */
+    var schedOn: Boolean
+        get() = gb("schedOn")
+        set(v) = sb("schedOn", v)
+    val anyOn: Boolean get() = mode == Mode.INTERVAL || schedOn
+    /** A daily-schedule time that has rung and isn't marked taken yet. */
+    var schedPendingMs: Long
+        get() = gl("schedPendingMs")
+        set(v) = sl("schedPendingMs", v)
+    var schedMissed: Boolean
+        get() = gb("schedMissed")
+        set(v) = sb("schedMissed", v)
+    var schedMissedAtMs: Long
+        get() = gl("schedMissedAtMs")
+        set(v) = sl("schedMissedAtMs", v)
+    var schedName: String
+        get() = p.getString("schedName", "") ?: ""
+        set(v) { p.edit().putString("schedName", v).commit() }
+    var nextIv: Boolean
+        get() = gb("nextIv")
+        set(v) = sb("nextIv", v)
+    var nextSc: Boolean
+        get() = gb("nextSc")
+        set(v) = sb("nextSc", v)
+
     /** Whether repeating reminders add a before-sleep dose. */
     var sleepDoseOn: Boolean
         get() = p.getBoolean("sleepDoseOn", true)

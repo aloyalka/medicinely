@@ -181,47 +181,57 @@ class MainActivity : Activity() {
             col.add(n, 14)
         }
 
-        val sleepHours = p.mode != Mode.NONE && Engine.inSleepHours(p, now)
-        if (p.pendingDueMs > 0) extras++
+        val sleepHours = p.anyOn && Engine.inSleepHours(p, now)
+        val anyPending = p.pendingDueMs > 0 || p.schedPendingMs > 0
+        if (anyPending) extras++
         val numSp = if (compact || extras > 0) 60f else 76f
-        if (p.mode == Mode.NONE) {
+        if (!p.anyOn) {
             col.add(label("No reminders running", 30f, c.text, true), 24)
-            col.add(label("Choose how often below.", 18f, c.muted), 4)
+            col.add(label("Choose how often, or set a daily schedule.", 18f, c.muted), 4)
         } else {
             val next = Engine.nextDose(p, now)
             if (next == null) {
                 col.add(label("Course ends today", 28f, c.text, true), 24)
             } else {
+                val src = when {
+                    next.iv && next.sc -> "two reminders"
+                    next.sc -> Engine.schedNameAt(p, next.time).ifEmpty { "daily schedule" }
+                    next.sleep -> "before sleep"
+                    p.schedOn -> Engine.intervalName(p).lowercase()
+                    else -> ""
+                }
                 val kicker = when {
-                    sleepHours && p.pendingDueMs == 0L -> "Reminders start at"
-                    next.sleep -> "Next dose · before sleep"
-                    !Engine.isToday(next.time) -> "Next dose · tomorrow"
-                    else -> "Next dose"
+                    sleepHours && !anyPending && !next.sc -> "Reminders start at"
+                    !Engine.isToday(next.time) -> "Tomorrow" + if (src.isNotEmpty()) " · $src" else ""
+                    else -> "Next dose" + if (src.isNotEmpty()) " · $src" else ""
                 }
                 col.add(label(kicker, 17f, c.muted), if (extras > 0) 14 else 22)
                 col.add(bigTime(next.time, numSp), 2)
-                val sub = if (sleepHours && p.pendingDueMs == 0L) "Sleep hours. Chimes are paused."
+                val sub = if (sleepHours && !anyPending && !next.sc) "Sleep hours. Chimes are paused."
                           else "in " + Engine.duration(next.time - now)
                 val subLine = if (p.lastTakenMs > 0 && extras == 0) "$sub · last taken ${Engine.fmtDay(p.lastTakenMs)}" else sub
                 col.add(label(subLine, 17f, c.text).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, 6)
             }
-            if (p.pendingDueMs > 0) {
+            if (anyPending) {
                 val m = card(c.warnBg, 14)
                 val r = row()
-                r.add(label("The " + Engine.fmt(p.pendingDueMs) + " dose isn't marked taken", 17f, c.warnText, true))
+                val msg = when {
+                    p.pendingDueMs > 0 && p.schedPendingMs > 0 -> "2 reminders aren't marked taken"
+                    p.pendingDueMs > 0 -> "The " + Engine.fmt(p.pendingDueMs) + " dose isn't marked taken"
+                    else -> Engine.schedLabel(p.schedName) + " at " + Engine.fmt(p.schedPendingMs) + " isn't marked taken"
+                }
+                r.add(label(msg, 17f, c.warnText, true))
                 r.addView(btn("Taken", c.acc, c.ink, 17f, bold = true) { Engine.taken(this); render() },
                     LinearLayout.LayoutParams(dp(104), dp(48)).apply { marginStart = dp(10) })
                 m.add(r)
                 col.add(m, 12)
             }
-            if (p.pendingDueMs == 0L && Engine.canWakeEarly(p, now)) {
+            if (!anyPending && Engine.canWakeEarly(p, now)) {
                 col.add(btn("I'm up, start reminders", c.acc, c.ink, 19f, bold = true) { Engine.wakeEarly(this); render() }, 14, tileH)
             }
         }
 
-        col.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f).apply { topMargin = dp(8) })
-
-        col.add(label("Repeat every", 17f, c.muted))
+        col.add(label("Repeat every", 17f, c.muted), if (compact) 18 else 24)
         val presets = listOf(15 to "15 min", 30 to "30 min", 60 to "1 hour", 180 to "3 hours")
         val customActive = p.mode == Mode.INTERVAL && presets.none { it.first == p.intervalMin }
         val tiles = presets.map { (iv, name) ->
@@ -236,23 +246,29 @@ class MainActivity : Activity() {
 
         val orRow = row()
         orRow.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
-        orRow.add(label("or", 15f, c.muted).apply { gravity = Gravity.CENTER }, 12, 0, 0f)
+        orRow.add(label("and / or", 15f, c.muted).apply { gravity = Gravity.CENTER }, 12, 0, 0f)
         orRow.add(View(this).apply { setBackgroundColor(c.line) }, 12, 1)
         col.add(orRow, if (compact) 10 else 14)
         col.add(scheduleCard(compact), if (compact) 10 else 14)
 
-        if (p.mode != Mode.NONE) {
+        if (p.anyOn) {
             val bottom = row()
             if (!napping && !sleepHours) bottom.add(btn("Take a nap", c.tile, c.text, 17f) { askNap() }, 0, 52)
             bottom.add(btn("Stop reminders", c.bg, c.red, 17f, stroke = c.line) { askStop() }, if (bottom.childCount > 0) 10 else 0, 52)
             col.add(bottom, if (compact) 12 else 16)
         }
+        col.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
         return col
     }
 
     private fun choose(iv: Int) {
+        if (p.schedOn && p.mode != Mode.INTERVAL) {
+            bothSheet(true, "every " + (if (iv == 60) "hour" else Engine.intervalText(iv)),
+                { p.sleepDoseOn = true; Engine.start(this, Mode.INTERVAL, iv) }, { render() })
+            return
+        }
         val now = System.currentTimeMillis()
-        val starting = p.mode == Mode.NONE
+        val starting = p.mode != Mode.INTERVAL
         val anchor = if (starting) now else p.anchorMs
         val ev = Engine.intervalDose(p, now, iv, anchor, sleepOn = true)
         val expected = anchor + iv * Engine.MIN
@@ -415,7 +431,7 @@ class MainActivity : Activity() {
                 start.alpha = 0.45f
                 start.text = "Choose an interval"
             } else {
-                val anchor = if (p.mode == Mode.NONE) now else p.anchorMs
+                val anchor = if (p.mode != Mode.INTERVAL) now else p.anchorMs
                 val e1 = Engine.intervalDose(p, now, tot, anchor, sleepOn)
                 pv1.text = (if (Engine.isToday(e1.time)) "First chime at " + Engine.fmt(e1.time)
                             else "First chime " + Engine.fmtDay(e1.time).replaceFirst("Tomorrow, ", "tomorrow at ")) +
@@ -468,10 +484,10 @@ class MainActivity : Activity() {
         start.setOnClickListener {
             val tot = h * 60 + m
             if (tot < 5) { toast("Choose at least 5 minutes"); return@setOnClickListener }
-            p.sleepDoseOn = sleepOn
-            Engine.start(this, Mode.INTERVAL, tot)
             d.dismiss()
-            render()
+            val go = { p.sleepDoseOn = sleepOn; Engine.start(this, Mode.INTERVAL, tot) }
+            if (p.schedOn && !running) bothSheet(true, "every " + Engine.intervalText(tot), go, { render() })
+            else { go(); render() }
         }
         v.add(start, 16, 62)
         update()
@@ -562,7 +578,7 @@ class MainActivity : Activity() {
     private fun scheduleCard(compact: Boolean): View {
         val list = p.schedule()
         val has = list.isNotEmpty()
-        val on = has && p.mode == Mode.SCHEDULE
+        val on = has && p.schedOn
         val fill = if (on) c.acc else c.bg
         val fg = if (on) c.ink else c.text
         val k = column(if (compact) 14 else 16)
@@ -583,7 +599,7 @@ class MainActivity : Activity() {
             sw.contentDescription = "Daily schedule on or off"
             sw.setOnCheckedChangeListener { _, checked ->
                 if (checked) turnOnSchedule() else {
-                    Engine.stop(this)
+                    Engine.stopSchedule(this)
                     toast("Daily schedule off. Your times are kept.")
                     render()
                 }
@@ -602,20 +618,36 @@ class MainActivity : Activity() {
     }
 
     private fun turnOnSchedule() {
-        val times = p.schedule().map { it.first }.distinct().sorted().toIntArray()
-        if (times.isEmpty()) { render(); return }
+        if (p.schedule().isEmpty()) { render(); return }
         if (p.mode == Mode.INTERVAL) {
-            val ev = Engine.fixedDose(p, System.currentTimeMillis(), times)
-            confirm("Switch to your daily schedule?", "First reminder", Engine.fmtDay(ev.time),
-                Engine.modeName(p) + " reminders will stop.", "Switch", "Cancel", onNo = { render() }) {
-                Engine.start(this, Mode.SCHEDULE, 0)
-                render()
-            }
+            bothSheet(false, Engine.intervalName(p).lowercase(), { Engine.startSchedule(this) }, { render() })
         } else {
-            Engine.start(this, Mode.SCHEDULE, 0)
+            Engine.startSchedule(this)
             toast("Daily schedule on")
             render()
         }
+    }
+
+    /** Asked when the second kind of reminder is switched on while the other is running. */
+    private fun bothSheet(newIsInterval: Boolean, ivName: String, startNew: () -> Unit, after: () -> Unit) {
+        val newL = if (newIsInterval) ivName else "the daily schedule"
+        val oldL = if (newIsInterval) "the daily schedule" else ivName
+        val v = column(24)
+        v.add(label("Run your interval reminders and daily schedule together?", 24f, c.text, true))
+        v.add(label("You'd get your $ivName reminders and your daily schedule. If two land on the same minute, they come as one double reminder.", 17f, c.muted), 10)
+        val d = sheet(ScrollView(this).apply { addView(v) })
+        var done = false
+        fun finish() { if (!done) { done = true; after() } }
+        v.add(btn("Yes, both", c.acc, c.ink, 18f, bold = true) { d.dismiss(); startNew(); finish() }, 20, 60)
+        v.add(btn("Only " + newL, c.tile, c.text, 17f) {
+            d.dismiss()
+            if (newIsInterval) Engine.stopSchedule(this) else Engine.stopInterval(this)
+            startNew()
+            finish()
+        }, 10, 58)
+        v.add(btn("Keep only " + oldL, c.bg, c.text, 17f, stroke = c.line) { d.dismiss(); finish() }, 10, 58)
+        d.setOnDismissListener { finish() }
+        d.show()
     }
 
     private fun draftKey(list: List<Dot>) = list.sortedBy { it.m }.joinToString("|") { "${it.m}:${it.name.trim()}" }
@@ -695,7 +727,7 @@ class MainActivity : Activity() {
             }
         }, 0, 56)
         val save = when {
-            n > 0 -> btn(if (p.mode == Mode.SCHEDULE) "Save" else "Save and turn on", c.acc, c.ink, 17f, bold = true) { saveSchedule() }
+            n > 0 -> btn(if (p.schedOn) "Save" else "Save and turn on", c.acc, c.ink, 17f, bold = true) { saveSchedule() }
             savedCount > 0 -> btn("Remove all", c.red, c.bg, 17f, bold = true) { saveSchedule() }
             else -> btn("Save", c.tile, c.muted, 17f) { toast("Tap the scale to add a time") }
         }
@@ -713,7 +745,7 @@ class MainActivity : Activity() {
             v.add(btn("Remove all reminders", c.red, c.bg, bold = true) {
                 d.dismiss()
                 p.setSchedule(emptyList())
-                if (p.mode == Mode.SCHEDULE) Engine.stop(this) else Engine.reschedule(this)
+                if (p.schedOn) Engine.stopSchedule(this) else Engine.reschedule(this)
                 draftSaved = ""
                 toast("Daily schedule removed")
                 screen = "home"
@@ -725,10 +757,12 @@ class MainActivity : Activity() {
         }
         p.setSchedule(draft.map { it.m to it.name.trim() })
         draftSaved = draftKey(draft)
-        if (p.mode != Mode.SCHEDULE) Engine.start(this, Mode.SCHEDULE, 0) else Engine.reschedule(this)
-        toast("Daily schedule saved")
-        screen = "home"
-        render()
+        val done = { toast("Daily schedule saved"); screen = "home"; render() }
+        when {
+            p.schedOn -> { Engine.reschedule(this); done() }
+            p.mode == Mode.INTERVAL -> bothSheet(false, Engine.intervalName(p).lowercase(), { Engine.startSchedule(this) }, done)
+            else -> { Engine.startSchedule(this); done() }
+        }
     }
 
     private fun leaveSchedule() {
@@ -814,7 +848,7 @@ class MainActivity : Activity() {
 
     // ---------------- History ----------------
 
-    private fun isMarker(s: String) = s.startsWith("Started") || s.startsWith("Switched") || s == "Stopped" || s == "Course finished"
+    private fun isMarker(s: String) = s.startsWith("Started") || s.startsWith("Switched") || s.startsWith("Stopped") || s == "Course finished"
 
     private fun dayTitle(t: Long): String {
         val today = Engine.dayStart(System.currentTimeMillis())
@@ -844,10 +878,10 @@ class MainActivity : Activity() {
         // This run: everything since the most recent start.
         val startIdx = log.indexOfLast { it.second.startsWith("Started") }
         val run = if (startIdx >= 0) log.subList(startIdx, log.size) else log
-        val taken = run.count { it.second == "Taken" }
-        val missed = run.count { it.second == "Missed" }
+        val taken = run.count { it.second.startsWith("Taken") }
+        val missed = run.count { it.second.startsWith("Missed") }
         val k = card(c.tile, 18)
-        if (p.mode != Mode.NONE) {
+        if (p.anyOn) {
             k.add(label("This run · " + Engine.modeName(p), 19f, c.text, true))
             if (startIdx >= 0) k.add(label("Since " + dayTitle(log[startIdx].first).lowercase().replaceFirstChar { it.uppercase() } + ", " + Engine.fmt(log[startIdx].first), 16f, c.muted), 2)
         } else {
@@ -870,6 +904,7 @@ class MainActivity : Activity() {
                 val text = when {
                     s.startsWith("Started") -> "Started" + s.removePrefix("Started").replace(":", " ·")
                     s.startsWith("Switched") -> "Switched to" + s.removePrefix("Switched:").let { " $it".replace("  ", " ") }
+                    s.startsWith("Stopped:") -> "Stopped" + s.removePrefix("Stopped").replace(":", " ·")
                     else -> s
                 }
                 r.add(label(text, 16f, c.text, true))
@@ -880,8 +915,10 @@ class MainActivity : Activity() {
                 val r = row()
                 r.setPadding(0, dp(9), 0, dp(9))
                 r.add(label(Engine.fmt(t), 18f, c.text))
-                val color = when (s) { "Missed" -> c.red; "Taken" -> c.text; else -> c.muted }
-                r.add(label(s, 18f, color, s == "Missed" || s == "Taken").apply { gravity = Gravity.END })
+                val missedRow = s.startsWith("Missed")
+                val takenRow = s.startsWith("Taken")
+                val color = when { missedRow -> c.red; takenRow -> c.text; else -> c.muted }
+                r.add(label(s.replace(" · ", "\n"), 16f, color, missedRow || takenRow).apply { gravity = Gravity.END })
                 list.add(r)
                 list.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
             }
@@ -906,11 +943,18 @@ class MainActivity : Activity() {
 
     private fun askStop() {
         val v = column(24)
-        v.add(label("Stop all reminders?", 26f, c.text, true))
-        v.add(label("No more chimes until you choose how often again.", 18f, c.muted), 8)
+        val both = p.mode == Mode.INTERVAL && p.schedOn
+        v.add(label(if (both) "Stop which reminders?" else "Stop all reminders?", 26f, c.text, true))
+        v.add(label(if (both) "Your daily schedule keeps its times when it's off." else "No more chimes until you turn reminders on again.", 17f, c.muted), 8)
         val d = sheet(v)
-        v.add(btn("Stop reminders", c.red, c.bg, bold = true) { d.dismiss(); Engine.stop(this); render() }, 20, 62)
-        v.add(btn("Keep them", c.tile, c.text) { d.dismiss() }, 10, 62)
+        if (both) {
+            v.add(btn("Stop " + Engine.intervalName(p).lowercase(), c.tile, c.text, 17f) { d.dismiss(); Engine.stopInterval(this); render() }, 20, 58)
+            v.add(btn("Stop the daily schedule", c.tile, c.text, 17f) { d.dismiss(); Engine.stopSchedule(this); render() }, 10, 58)
+            v.add(btn("Stop both", c.red, c.bg, bold = true) { d.dismiss(); Engine.stop(this); render() }, 10, 58)
+        } else {
+            v.add(btn("Stop reminders", c.red, c.bg, bold = true) { d.dismiss(); Engine.stop(this); render() }, 20, 62)
+        }
+        v.add(btn("Keep them", c.bg, c.text, stroke = c.line) { d.dismiss() }, 10, 58)
         d.show()
     }
 
@@ -1106,7 +1150,7 @@ class MainActivity : Activity() {
         col.add(timeRows(), 16)
         val more = column(0)
         more.add(View(this).apply { setBackgroundColor(c.line) }, 0, 1)
-        val sched = p.mode == Mode.SCHEDULE
+        val sched = p.schedule().isNotEmpty()
         settingRow(more, "Reminders run", if (p.courseDays > 0) "${p.courseDays} days" else "Until stopped", last = !sched) { askCourse() }
         if (sched) {
             val n = p.schedule().size
